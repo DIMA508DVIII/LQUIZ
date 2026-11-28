@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# pre-push: не пускать push, если проверка красная.
+# Устанавливается из improved/: bash scripts/install-hooks.sh
+set -u
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+# Две раскладки: рабочий репозиторий (код в improved/) и публичная копия
+# (код в корне, рядом package.json). Где нашли package.json — там и проверяем.
+if [ -d "$REPO_ROOT/improved" ]; then
+  cd "$REPO_ROOT/improved" || exit 0
+elif [ -f "$REPO_ROOT/package.json" ]; then
+  cd "$REPO_ROOT" || exit 0
+else
+  exit 0
+fi
+printf 'pre-push: запускаю npm run check (типы, сборка, смоук, лимиты, схема)\n'
+if ! npm run --silent check; then
+  printf '\n❌ проверка не прошла — push отменён (обходится: git push --no-verify)\n'
+  exit 1
+fi
+exit 0

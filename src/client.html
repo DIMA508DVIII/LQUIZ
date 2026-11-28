@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LQUIZ Testing Dashboard</title>
+    <style>
+        :root {
+            --bg: #f8fafc;
+            --card-bg: #ffffff;
+            --text: #0f172a;
+            --accent: #3b82f6;
+            --danger: #ef4444;
+            --success: #10b981;
+            --warning: #f59e0b;
+            --console-bg: #1e293b;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: var(--bg);
+            color: var(--text);
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            align-items: center;
+        }
+        h1 { margin-bottom: 5px; }
+        .badge {
+            background: var(--danger);
+            color: white;
+            padding: 6px 16px;
+            border-radius: 20px;
+            font-size: 14px;
+            font-weight: bold;
+            transition: background 0.3s ease;
+        }
+        .badge.warning { background: var(--warning); }
+        .badge.success { background: var(--success); }
+        .container {
+            display: grid;
+            grid-template-columns: 1.2fr 1fr;
+            gap: 20px;
+            width: 100%;
+            max-width: 1000px;
+        }
+        .card {
+            background: var(--card-bg);
+            border-radius: 12px;
+            padding: 24px;
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.05);
+            display: flex;
+            flex-direction: column;
+        }
+        h3 { margin-top: 0; border-bottom: 1px solid #e2e8f0; padding-bottom: 10px; }
+        .form-group {
+            margin-bottom: 15px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        label { font-size: 13px; font-weight: 600; color: #64748b; }
+        input {
+            padding: 10px;
+            border-radius: 6px;
+            border: 1px solid #cbd5e1;
+            font-size: 14px;
+        }
+        button {
+            background: var(--accent);
+            color: white;
+            border: none;
+            padding: 12px;
+            border-radius: 6px;
+            font-weight: bold;
+            font-size: 14px;
+            cursor: pointer;
+            margin-top: 10px;
+        }
+        button:hover { opacity: 0.9; }
+        button:disabled { background: #cbd5e1; cursor: not-allowed; }
+        .console-box {
+            background: var(--console-bg);
+            color: #f8fafc;
+            font-family: monospace;
+            padding: 15px;
+            border-radius: 8px;
+            height: 200px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            font-size: 13px;
+            width: 100%;
+            max-width: 1000px;
+            box-sizing: border-box;
+        }
+        table { width: 100%; border-collapse: collapse; margin-top: 5px; }
+        th, td { padding: 10px; text-align: left; border-bottom: 1px solid #e2e8f0; font-size: 14px; }
+        th { color: #64748b; }
+        .pause-overlay {
+            background: rgba(245, 158, 11, 0.1);
+            border: 2px solid var(--warning);
+            padding: 10px;
+            border-radius: 6px;
+            margin: 10px 0;
+            text-align: center;
+            font-weight: bold;
+            color: #92400e;
+        }
+        #questionDisplay {
+            background: #f1f5f9;
+            padding: 12px;
+            border-radius: 6px;
+            margin-bottom: 15px;
+            font-weight: 500;
+            min-height: 50px;
+            border-left: 4px solid var(--accent);
+        }
+        /* Картинки внутри текста вопроса (HTML из банка/JSON): не даём им
+           растягивать макет — иначе широкий кадр 1280px даёт горизонтальный скролл. */
+        #questionDisplay img {
+            max-width: min(100%, 640px);
+            max-height: 50vh;
+            object-fit: contain;
+            height: auto;
+            display: block;
+            margin: 10px auto 0;
+            border-radius: 6px;
+            background: #fff;
+        }
+    </style>
+</head>
+<body>
+
+    <h1 style="text-align: center;">LQUIZ Dashboard</h1>
+    <div id="status-badge" class="badge">Connection Status</div>
+    <div id="pause-indicator" style="display:none;" class="pause-overlay">⏸️ GAME PAUSED - Break in progress</div>
+
+    <div class="container">
+        <div class="card">
+            <h3 id="card-title">Join Game</h3>
+            <div id="ready-section" style="margin-bottom: 20px; padding: 15px; border: 2px dashed var(--accent); border-radius: 8px; text-align: center;">
+                <p style="margin: 0 0 10px 0; font-size: 14px; color: #64748b;">Waiting for game to start...</p>
+                <button id="readyBtn" style="background: var(--success); width: 100%;">CLICK TO BE READY</button>
+            </div>
+            <div id="answer-section" style="display: none;">
+                <div id="questionDisplay">Waiting for correct answer...</div>
+                <div class="form-group">
+                    <label for="questionId">Question ID (1 - 36)</label>
+                    <input type="number" id="questionId" value="1" min="1" max="36">
+                </div>
+                <div class="form-group">
+                    <label for="answerText">Your Answer</label>
+                    <input type="text" id="answerText" placeholder="Type your answer here...">
+                </div>
+                <button id="sendBtn" disabled>Send Answer</button>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3>Live Leaderboard</h3>
+            <table>
+                <thead style="background: #f8fafc;">
+                    <tr><th>Team</th><th style="text-align: right;">Score</th></tr>
+                </thead>
+                <tbody id="leaderboardBody">
+                    <tr style="color: #94a3b8;"><td colspan="2" style="text-align: center;">Syncing stats...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div style="width:100%; max-width:1000px;">
+        <h3 style="margin-bottom: 10px;">Server Stream</h3>
+        <div id="log" class="console-box">Waiting for connection...</div>
+    </div>
+
+    <script>
+        const urlParams = new URLSearchParams(window.location.search);
+        let token = urlParams.get('gameId') || urlParams.get('token') || 'GM1';
+        let team = urlParams.get('team');
+
+        if (!team) {
+            team = prompt("Please enter your Team Name:", "Team_" + Math.floor(Math.random() * 100));
+            if (team) {
+                urlParams.set('gameId', token);
+                urlParams.set('team', team);
+                window.history.replaceState({}, '', `${window.location.pathname}?${urlParams}`);
+            }
+        }
+
+        if (team) {
+            // ---- транспорт: длинный опрос (без WebSocket и SSE) ----
+            // Клиент держит один висящий GET /poll и получает дельту событий
+            // после своего курсора cursor; действия — обычные POST.
+            const POLL_TIMEOUT_MS = 20000;
+            const api = (path) => `${location.origin}${path}`;
+
+            const serverStream = document.getElementById('log');
+            const sendBtn = document.getElementById('sendBtn');
+            const startBtn = document.getElementById('startBtn');
+            const readyBtn = document.getElementById('readyBtn');
+            const badge = document.getElementById('status-badge');
+            const leaderboardBody = document.getElementById('leaderboardBody');
+            const pauseIndicator = document.getElementById('pause-indicator');
+            const questionDisplay = document.getElementById('questionDisplay');
+            const readySection = document.getElementById('ready-section');
+            const answerSection = document.getElementById('answer-section');
+            const cardTitle = document.getElementById('card-title');
+
+            // ГЛОБАЛЬНАЯ ПЕРЕМЕННАЯ ДЛЯ ТАЙМАУТА
+            let correctAnswerTimer = null;
+            // null — первый запрос: просим только текущий статус, без ожидания
+            let cursor = null;
+            let polling = true;
+
+            function logLine(text) {
+                serverStream.innerText += `\n${text}`;
+                serverStream.scrollTop = serverStream.scrollHeight;
+            }
+
+            function markConnected() {
+                if (!badge) return;
+                badge.className = 'badge success';
+                badge.innerText = `Connected: ${team}`;
+            }
+
+            function markDisconnected() {
+                if (!badge) return;
+                badge.className = 'badge';
+                badge.innerText = 'Disconnected';
+            }
+
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+            async function pollLoop() {
+                while (polling) {
+                    try {
+                        const qs = new URLSearchParams({
+                            gameId: token,
+                            team,
+                            timeout: String(POLL_TIMEOUT_MS)
+                        });
+                        if (cursor !== null) qs.set('since', String(cursor));
+
+                        const res = await fetch(api(`/poll?${qs}`), { cache: 'no-store' });
+                        if (res.status === 204) continue;               // разбудили при остановке сервера
+                        if (res.status === 429) { await sleep(1500); continue; }
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+                        const data = await res.json();
+                        markConnected();
+
+                        // Статус применяем только на входе и после разрыва: дельта
+                        // событий не должна перетирать уже показанный ответ.
+                        if (cursor === null || data.reset) applyStatus(data.status);
+                        for (const event of data.events || []) handleEvent(event);
+                        cursor = data.seq;
+                    } catch (err) {
+                        markDisconnected();
+                        logLine(`⚠️ связь с сервером: ${err.message}`);
+                        await sleep(1000);
+                    }
+                }
+            }
+
+            async function apiPost(path, body) {
+                const res = await fetch(api(path), {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ gameId: token, team, ...body })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) logLine(`⚠️ ${path}: ${data.error || res.status}`);
+                return data;
+            }
+
+            function applyStatus(payload) {
+                console.log('📩 GAME_STATE received:', payload);
+                if (payload.isActive) {
+                    // Игра уже идёт: скрываем Ready, показываем Answer и вопрос
+                    readySection.style.display = 'none';
+                    answerSection.style.display = 'block';
+                    cardTitle.innerText = "Submit Answer";
+                    document.getElementById('questionId').value = payload.questionId;
+                    document.getElementById('answerText').value = '';
+                    showQuestion(payload);
+                    sendBtn.disabled = false;
+                    if (payload.isPaused) {
+                        pauseIndicator.style.display = 'block';
+                        pauseIndicator.textContent = `⏸️ Game paused - break time`;
+                        sendBtn.disabled = true;
+                        badge.className = 'badge warning';
+                        badge.innerText = `⏸️ PAUSED - ${team}`;
+                    } else {
+                        pauseIndicator.style.display = 'none';
+                        sendBtn.disabled = false;
+                    }
+                } else {
+                    // Игра не начата – оставляем экран Ready
+                    readySection.style.display = 'block';
+                    answerSection.style.display = 'none';
+                    pauseIndicator.style.display = 'none';
+                    cardTitle.innerText = "Join Game";
+                    sendBtn.disabled = true;
+                }
+            }
+
+            function handleEvent(payload) {
+                logLine(`📩 Inbound: ${JSON.stringify(payload)}`);
+
+                try {
+                    console.log('Received message type:', payload.type);
+
+                    if (payload.type === 'LEADERBOARD_UPDATE') {
+                        renderLeaderboard(payload.leaderboard || payload.data);
+                    }
+
+                    if (payload.type === 'NEW_QUESTION') {
+                        if (correctAnswerTimer) {
+                            clearTimeout(correctAnswerTimer);
+                            correctAnswerTimer = null;
+                        }
+                        readySection.style.display = 'none';
+                        answerSection.style.display = 'block';
+                        cardTitle.innerText = "Submit Answer";
+                        document.getElementById('questionId').value = payload.questionId;
+                        document.getElementById('answerText').value = '';
+                        showQuestion(payload);
+                        pauseIndicator.style.display = 'none';
+                        sendBtn.disabled = false;
+                    }
+
+                    if (payload.type === 'SHOW_CORRECT_ANSWER') {
+                        questionDisplay.innerHTML = `
+                            <div style="color: var(--success); border: 2px solid var(--success); padding: 10px; border-radius: 8px;">
+                                <strong style="font-size: 18px;">✅ Правильный ответ: ${esc(payload.correctAnswer || payload.answer)}</strong><br>
+                                ${payload.comment ? `<p style="margin-top: 10px; font-style: italic; font-size: 14px;">${esc(payload.comment)}</p>` : ''}
+                            </div>
+                        `;
+                        sendBtn.disabled = true;
+                        if (correctAnswerTimer) clearTimeout(correctAnswerTimer);
+                        correctAnswerTimer = setTimeout(() => {
+                            if (answerSection.style.display !== 'none') {
+                                questionDisplay.innerHTML = 'Waiting for correct answer...';
+                            }
+                        }, 5000);
+                    }
+
+                    if (payload.type === 'GAME_PAUSED') {
+                        if (correctAnswerTimer) {
+                            clearTimeout(correctAnswerTimer);
+                            correctAnswerTimer = null;
+                        }
+                        pauseIndicator.style.display = 'block';
+                        pauseIndicator.textContent = `⏸️ ${payload.message}`;
+                        badge.className = 'badge warning';
+                        badge.innerText = `⏸️ PAUSED - ${team}`;
+                        sendBtn.disabled = true;
+                        questionDisplay.innerHTML = `⏸️ Game paused - break time`;
+                    }
+
+                    if (payload.type === 'GAME_RESUMING') {
+                        if (correctAnswerTimer) {
+                            clearTimeout(correctAnswerTimer);
+                            correctAnswerTimer = null;
+                        }
+                        pauseIndicator.style.display = 'none';
+                        badge.className = 'badge success';
+                        badge.innerText = `Connected: ${team}`;
+                        sendBtn.disabled = false;
+                        questionDisplay.innerHTML = `🔄 Resuming...`;
+                    }
+
+                    if (payload.type === 'GAME_OVER') {
+                        if (correctAnswerTimer) {
+                            clearTimeout(correctAnswerTimer);
+                            correctAnswerTimer = null;
+                        }
+                        pauseIndicator.style.display = 'none';
+                        badge.className = 'badge';
+                        badge.innerText = `🏁 Game Over`;
+                        sendBtn.disabled = true;
+                        questionDisplay.innerHTML = `🏁 Game Over! Final scores below.`;
+                        renderLeaderboard(payload.leaderboard);
+                    }
+                } catch (e) {
+                    console.error('Error processing message:', e);
+                }
+            }
+
+            // Button Actions
+            readyBtn.onclick = async () => {
+                await apiPost('/ready', {});
+                logLine('📤 Outbound: READY_SIGNAL');
+                readyBtn.disabled = true;
+                readyBtn.innerText = "✅ READY SIGNAL SENT";
+                readyBtn.style.background = "#94a3b8";
+            };
+
+            sendBtn.onclick = async () => {
+                const qId = parseInt(document.getElementById('questionId').value);
+                const ans = document.getElementById('answerText').value;
+                const frame = { type: "SUBMIT_ANSWER", questionId: qId, answer: ans };
+                const result = await apiPost('/answer', { answer: ans, questionId: qId });
+                logLine(`📤 Outbound Submission: ${JSON.stringify(frame)}`);
+                if (result && result.onTime === false) {
+                    logLine('⚠️ ответ пришёл вне активного вопроса');
+                }
+            };
+
+            startBtn.onclick = async () => {
+                // Токен берём из адреса страницы (?admin_token=…): сервер не пускает
+                // старт без него, иначе игру мог перезапустить любой игрок.
+                const adminToken = new URLSearchParams(location.search).get('admin_token') || '';
+                await apiPost('/start', { token: adminToken, isHost: true });
+                logLine('📤 Outbound Host Init: START_GAME');
+            };
+
+            serverStream.innerText = `✅ Connected to LQUIZ Engine as "${team}"!\nReady for rounds...`;
+            markConnected();
+            pollLoop();
+        }
+
+        // Текст вопроса приходит из банка (в т.ч. OCR) — в innerHTML его нельзя:
+        // угловые скобки и кавычки ломают вёрстку, а нефильтрованный источник даёт XSS.
+        function esc(value) {
+            return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[ch]));
+        }
+
+        function showQuestion(payload) {
+            questionDisplay.style.whiteSpace = 'pre-wrap';
+            questionDisplay.textContent = '';
+            const head = document.createElement('strong');
+            head.textContent = `Question ${payload.questionId}: `;
+            questionDisplay.appendChild(head);
+            questionDisplay.appendChild(
+                document.createTextNode(payload.questionText || 'No text available')
+            );
+
+            // Картинка к вопросу (раздатка из банка). URL готовит сервер
+            // (mediaUrlFor), здесь только показ: часть кадров содержит ответ,
+            // поэтому картинка живёт ровно столько же, сколько текст вопроса.
+            if (payload.mediaUrl) {
+                const img = document.createElement('img');
+                img.src = payload.mediaUrl;
+                img.alt = payload.mediaDesc || 'Иллюстрация к вопросу';
+                img.loading = 'eager';
+                img.decoding = 'async';
+                questionDisplay.appendChild(img);
+            }
+        }
+
+        function renderLeaderboard(data) {
+            const body = document.getElementById('leaderboardBody');
+            if(!data || data.length === 0) {
+                body.innerHTML = `<tr style="color: #94a3b8;"><td colspan="2" style="text-align: center;">No teams currently scored</td></tr>`;
+                return;
+            }
+            body.innerHTML = data.map(row => `
+                <tr>
+                    <td><b style="color: var(--text);">${esc(row.team_id)}</b></td>
+                    <td style="text-align: right; font-weight: bold; color: var(--success);">${esc(row.score)} pts</td>
+                </tr>
+            `).join('');
+        }
+    </script>
+</body>
+</html>

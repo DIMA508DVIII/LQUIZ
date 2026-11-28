@@ -1,0 +1,469 @@
+// ===================================================================
+//  game.ts — игровой цикл: вопрос → конец раунда → показ ответа →
+//            (1.5s) → скоринг → кулдаун → следующий вопрос
+// ===================================================================
+
+import { getQuestions } from './db.js';
+import { mediaUrlFor } from './media_url.js';
+import * as dbAnswers from './db_answers.js';
+import type { GameConfig, DBQuestion, LeaderboardEntry, MatchAnswer } from './types.js';
+
+export type BroadcastFn = (gameId: string, message: Record<string, unknown>) => void;
+
+export type GameState = 'IDLE' | 'QUESTION' | 'ENDING' | 'PAUSED' | 'GAME_OVER';
+
+/** Задержка между ROUND_ENDED/SHOW_CORRECT_ANSWER и скорингом (см. docs/API.md) */
+// Окно показа правильного ответа приходит из конфига (ENDING_MS, по умолчанию 1500 мс):
+// раньше константа здесь задавала минимум партии — 36 вопросов не могли пройти быстрее 54 с.
+const ENDING_MS_DEFAULT = 1500;
+
+type TimerKey = 'questionTimer' | 'endingTimer' | 'cooldownTimer' | 'pauseTimer';
+
+/** Кто сообщает GameManager, есть ли в комнате живые сокеты (политика GC). */
+export interface RoomReaperPolicy {
+  /** Через сколько мс после последней активности комнату можно выбросить */
+  idleMs: number;
+  hasSockets: (gameId: string) => boolean;
+}
+
+interface Room {
+  state: GameState;
+  questions: DBQuestion[];
+  /** индекс текущего вопроса, 0-based; -1 пока игра не начата */
+  currentIndex: number;
+  ready: Set<string>;
+  questionTimer: NodeJS.Timeout | null;
+  endingTimer: NodeJS.Timeout | null;
+  cooldownTimer: NodeJS.Timeout | null;
+  pauseTimer: NodeJS.Timeout | null;
+  /** последнее событие в комнате — по нему работает сборка мусора */
+  lastActivityAt: number;
+}
+
+function emptyRoom(): Room {
+  return {
+    state: 'IDLE',
+    questions: [],
+    currentIndex: -1,
+    ready: new Set<string>(),
+    questionTimer: null,
+    endingTimer: null,
+    cooldownTimer: null,
+    pauseTimer: null,
+    lastActivityAt: Date.now(),
+  };
+}
+
+export interface GameStatus {
+  type: 'GAME_STATE';
+  gameId: string;
+  state: GameState;
+  isActive: boolean;
+  isPaused: boolean;
+  questionId: number | null;
+  questionIndex: number | null;
+  questionText: string;
+  /** URL картинки текущего вопроса ('' — картинки нет) */
+  mediaUrl: string;
+  /** описание картинки для alt */
+  mediaDesc: string;
+  timeLeft: number;
+  totalQuestions: number;
+  leaderboard: LeaderboardEntry[];
+  readyTeams: string[];
+}
+
+// Короткая цитата для лога: длинные тексты не нужны в журнале.
+function brief(value: unknown, max = 70): string {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+export class GameManager {
+  private rooms = new Map<string, Room>();
+  private readonly reaper?: RoomReaperPolicy;
+
+  constructor(
+    private readonly broadcast: BroadcastFn,
+    private readonly config: GameConfig,
+    reaper?: RoomReaperPolicy
+  ) {
+    this.reaper = reaper;
+  }
+
+  // ---------------------------------------------------------------
+  //  Внутреннее
+  // ---------------------------------------------------------------
+
+  private getRoom(gameId: string): Room {
+    let room = this.rooms.get(gameId);
+    if (!room) {
+      room = emptyRoom();
+      this.rooms.set(gameId, room);
+    }
+    room.lastActivityAt = Date.now();
+    return room;
+  }
+
+  /** Таймер с unref(): сам по себе он не должен держать процесс живым. */
+  private arm(room: Room, key: TimerKey, ms: number, fn: () => void): void {
+    const timer = setTimeout(() => {
+      room[key] = null;
+      fn();
+    }, ms);
+    timer.unref();
+    room[key] = timer;
+  }
+
+  private clearTimers(room: Room): void {
+    for (const key of ['questionTimer', 'endingTimer', 'cooldownTimer', 'pauseTimer'] as const) {
+      if (room[key]) {
+        clearTimeout(room[key] as NodeJS.Timeout);
+        room[key] = null;
+      }
+    }
+  }
+
+  private currentQuestion(room: Room): DBQuestion | undefined {
+    return room.currentIndex >= 0 ? room.questions[room.currentIndex] : undefined;
+  }
+
+  private leaderboard(gameId: string): LeaderboardEntry[] {
+    return dbAnswers.recomputeLeaderboard(gameId, this.config.POINTS_PER_CORRECT);
+  }
+
+  // ---------------------------------------------------------------
+  //  Публичный API
+  // ---------------------------------------------------------------
+
+  getStatus(gameId: string): GameStatus {
+    // Только чтение: раньше здесь вызывался getRoom(), который создавал
+    // комнату на любой запрос — зритель с произвольным gameId (или сканер)
+    // оставлял её в памяти навсегда.
+    const room = this.rooms.get(gameId) ?? emptyRoom();
+    const question = this.currentQuestion(room);
+    return {
+      type: 'GAME_STATE',
+      gameId,
+      state: room.state,
+      isActive: room.state === 'QUESTION' || room.state === 'ENDING' || room.state === 'PAUSED',
+      isPaused: room.state === 'PAUSED',
+      questionId: question?.question_id ?? null,
+      questionIndex: room.currentIndex >= 0 ? room.currentIndex + 1 : null,
+      questionText: question?.question_text ?? '',
+      mediaUrl: mediaUrlFor(question?.media_path),
+      mediaDesc: question?.media_desc ?? '',
+      timeLeft: room.state === 'QUESTION' ? this.config.ROUND_TIME_MS : 0,
+      totalQuestions: room.questions.length,
+      leaderboard: this.leaderboard(gameId),
+      readyTeams: Array.from(room.ready),
+    };
+  }
+
+  startGame(gameId: string): void {
+    const room = this.getRoom(gameId);
+    this.clearTimers(room);
+
+    room.questions = getQuestions(gameId).slice(0, this.config.TOTAL_QUESTIONS);
+    room.currentIndex = -1;
+    room.ready = new Set<string>();
+
+    if (room.questions.length === 0) {
+      room.state = 'GAME_OVER';
+      console.log(`[GAME] ${gameId}: старт отклонён — в банке нет вопросов с заполненным ответом`);
+      this.broadcast(gameId, { type: 'GAME_OVER', leaderboard: [], finalScore: 0 });
+      return;
+    }
+
+    room.state = 'QUESTION';
+    this.leaderboard(gameId); // обнуляем/пересчитываем очки перед стартом
+    console.log(
+      `[GAME] ${gameId}: старт — вопросов ${room.questions.length}, раунд ${Math.round(this.config.ROUND_TIME_MS / 1000)} с, ` +
+        `очков за верный ${this.config.POINTS_PER_CORRECT}`
+    );
+    this.nextQuestion(gameId, room);
+  }
+
+  handleReady(gameId: string, teamId: string): void {
+    this.getRoom(gameId).ready.add(teamId);
+  }
+
+  getReadyTeams(gameId: string): string[] {
+    return Array.from(this.getRoom(gameId).ready);
+  }
+
+  /** Ответ команды. Принимается только во время активного вопроса. */
+  handleAnswer(gameId: string, teamId: string, answerText: string): boolean {
+    const room = this.getRoom(gameId);
+    const question = this.currentQuestion(room);
+    const onTime = room.state === 'QUESTION' && question !== undefined;
+
+    if (!question) {
+      console.log(`[ANSWER] ${gameId}: ${teamId} — активного вопроса нет, ответ отброшен`);
+      return false;
+    }
+
+    dbAnswers.saveAnswer({
+      game_id: gameId,
+      question_id: question.question_id,
+      team_id: teamId,
+      team_answer: answerText,
+      is_on_time: onTime,
+    });
+    console.log(
+      `[ANSWER] ${gameId}: Q${question.question_id} ${teamId} «${brief(answerText, 60)}» ` +
+        `${onTime ? 'вовремя' : 'опоздал — очков не будет'}`
+    );
+    return onTime;
+  }
+
+  stopGame(gameId: string): void {
+    const room = this.getRoom(gameId);
+    this.clearTimers(room);
+    room.state = 'IDLE';
+    room.currentIndex = -1;
+    console.log(`[GAME] ${gameId}: игра остановлена (было вопросов ${room.questions.length})`);
+  }
+
+  // ---------------------------------------------------------------
+  //  Сборка мусора: комнаты не должны жить дольше, чем игра
+  // ---------------------------------------------------------------
+
+  /**
+   * Выбрасывает из памяти комнаты, в которых нет ни сокетов, ни активной игры.
+   * Вызывается периодически и сразу после ухода последнего сокета.
+   */
+  reap(): number {
+    const policy = this.reaper;
+    if (!policy) return 0;
+
+    const now = Date.now();
+    let dropped = 0;
+
+    for (const [gameId, room] of this.rooms) {
+      const hasSockets = policy.hasSockets(gameId);
+      // Есть живые команды — комнату не трогаем ни в каком состоянии.
+      if (hasSockets) continue;
+
+      const active = room.state === 'QUESTION' || room.state === 'ENDING' || room.state === 'PAUSED';
+      const idleFor = now - room.lastActivityAt;
+
+      // Осиротевшую игру (все отключились) держим TTL: вдруг вернутся,
+      // а таймеры доиграют раунд сами.
+      if (active && idleFor < policy.idleMs) continue;
+
+      this.clearTimers(room);
+      this.rooms.delete(gameId);
+      dropped += 1;
+      console.log(
+        `[GC] комната ${gameId} выгружена (state=${room.state}, idle ${Math.round(idleFor / 1000)} с, сокетов нет)`
+      );
+    }
+    return dropped;
+  }
+
+  /** Счётчики для /status и алертов: сколько комнат держим и что в них. */
+  stats(): { rooms: number; active: number; states: Record<string, number> } {
+    const states: Record<string, number> = {};
+    let active = 0;
+    for (const room of this.rooms.values()) {
+      states[room.state] = (states[room.state] ?? 0) + 1;
+      if (room.state === 'QUESTION' || room.state === 'ENDING' || room.state === 'PAUSED') active += 1;
+    }
+    return { rooms: this.rooms.size, active, states };
+  }
+
+  /** Жёсткая очистка перед выходом: снимаем все таймеры, чтобы процесс завершился. */
+  disposeAll(): void {
+    for (const room of this.rooms.values()) this.clearTimers(room);
+    this.rooms.clear();
+  }
+
+  // ---------------------------------------------------------------
+  //  Цикл раунда
+  // ---------------------------------------------------------------
+
+  private nextQuestion(gameId: string, room: Room): void {
+    room.currentIndex += 1;
+
+    if (room.currentIndex >= room.questions.length) {
+      this.finishGame(gameId, room);
+      return;
+    }
+
+    const question = room.questions[room.currentIndex];
+    room.state = 'QUESTION';
+
+    this.broadcast(gameId, {
+      type: 'NEW_QUESTION',
+      questionId: question.question_id,
+      questionIndex: room.currentIndex + 1,
+      questionText: question.question_text,
+      // basename + encodeURIComponent: имена кадров с пробелами и скобками
+      mediaUrl: mediaUrlFor(question.media_path),
+      mediaDesc: question.media_desc ?? '',
+      timeLeft: this.config.ROUND_TIME_MS,
+      totalQuestions: room.questions.length,
+    });
+
+    console.log(
+      `[GAME] ${gameId}: Q${room.currentIndex + 1}/${room.questions.length} ` +
+        `(id ${question.question_id}) «${brief(question.question_text)}»`
+    );
+
+    this.arm(room, 'questionTimer', this.config.ROUND_TIME_MS, () => this.endQuestion(gameId, room));
+  }
+
+  private endQuestion(gameId: string, room: Room): void {
+    const question = this.currentQuestion(room);
+    if (!question) return;
+
+    room.state = 'ENDING';
+    this.broadcast(gameId, { type: 'ROUND_ENDED', questionId: question.question_id });
+
+    this.broadcast(gameId, {
+      type: 'SHOW_CORRECT_ANSWER',
+      questionId: question.question_id,
+      answer: question.correct_answer_id,
+      correctAnswer: question.correct_answer_id,
+      comment: question.comment ?? '',
+    });
+
+    console.log(
+      `[GAME] ${gameId}: Q${question.question_id} время вышло, правильный ответ «${brief(question.correct_answer_id, 60)}»`
+    );
+
+    this.arm(
+      room,
+      'endingTimer',
+      this.config.ENDING_MS ?? ENDING_MS_DEFAULT,
+      () => this.scoreQuestion(gameId, room, question)
+    );
+  }
+
+  private scoreQuestion(gameId: string, room: Room, question: DBQuestion): void {
+    const answers = dbAnswers.getAnswersForQuestion(gameId, question.question_id);
+    if (answers.length === 0) {
+      console.log(`[SCORE] ${gameId}: Q${question.question_id} — ответов нет`);
+    }
+    for (const answer of answers) {
+      if (!answer.is_on_time) {
+        console.log(`[SCORE] ${gameId}: Q${question.question_id} ${answer.team_id} — опоздал, не зачтён`);
+        continue; // очки только за ответы в отведённое время
+      }
+      const isCorrect = isAcceptedAnswer(
+        answer,
+        question.correct_answer_id,
+        question.accepted_answers,
+        question.rejected_answers
+      );
+      dbAnswers.updateAnswerCorrectness(gameId, question.question_id, answer.team_id, isCorrect);
+      console.log(
+        `[SCORE] ${gameId}: Q${question.question_id} ${answer.team_id} — ` +
+          `${isCorrect ? 'верно' : 'неверно'} «${brief(answer.team_answer, 40)}»`
+      );
+    }
+
+    const leaderboard = this.leaderboard(gameId);
+    this.broadcast(gameId, { type: 'LEADERBOARD_UPDATE', leaderboard });
+    console.log(
+      `[SCORE] ${gameId}: Q${question.question_id} итог — ` +
+        (leaderboard.map((entry) => `${entry.team_id}: ${entry.score}`).join(', ') || 'пусто')
+    );
+
+    this.arm(room, 'cooldownTimer', this.config.COOLDOWN_TIME_MS, () => {
+      const answeredCount = room.currentIndex + 1;
+      const hasMore = answeredCount < room.questions.length;
+
+      if (hasMore && this.config.PAUSE_AFTER_QUESTIONS > 0 && answeredCount % this.config.PAUSE_AFTER_QUESTIONS === 0) {
+        this.pause(gameId, room, answeredCount);
+      } else if (hasMore) {
+        this.nextQuestion(gameId, room);
+      } else {
+        this.finishGame(gameId, room);
+      }
+    });
+  }
+
+  private pause(gameId: string, room: Room, answeredCount: number): void {
+    room.state = 'PAUSED';
+    this.broadcast(gameId, {
+      type: 'GAME_PAUSED',
+      reason: `Pause after question ${answeredCount}`,
+      message: `Перерыв после вопроса ${answeredCount}`,
+      durationMs: this.config.PAUSE_DURATION_MS,
+      duration: this.config.PAUSE_DURATION_MS,
+    });
+
+    console.log(
+      `[GAME] ${gameId}: пауза после Q${answeredCount} на ${Math.round(this.config.PAUSE_DURATION_MS / 1000)} с`
+    );
+
+    this.arm(room, 'pauseTimer', this.config.PAUSE_DURATION_MS, () => {
+      this.broadcast(gameId, {
+        type: 'GAME_RESUMING',
+        message: 'Игра продолжается',
+        duration: 0,
+      });
+      this.nextQuestion(gameId, room);
+    });
+  }
+
+  private finishGame(gameId: string, room: Room): void {
+    this.clearTimers(room);
+    room.state = 'GAME_OVER';
+    room.lastActivityAt = Date.now();
+    const leaderboard = this.leaderboard(gameId);
+    console.log(
+      `[GAME] ${gameId}: конец игры — ` +
+        (leaderboard.map((entry) => `${entry.team_id}: ${entry.score}`).join(', ') || 'без ответов')
+    );
+    this.broadcast(gameId, {
+      type: 'GAME_OVER',
+      leaderboard,
+      finalScore: leaderboard[0]?.score ?? 0,
+    });
+  }
+}
+
+// -----------------------------------------------------------------
+//  Проверка ответа: основной ответ + зачёт (доп. ответы), минус незачёт
+// -----------------------------------------------------------------
+//
+// Основной ответ разбивается по запятой (историческое правило пакетов),
+// зачёт/незачёт — по «;» (см. cleanAnswerList в question_bank.ts).
+// Незачёт сильнее любого совпадения: если ответ игрока есть в rejected_answers,
+// он не засчитывается, даже когда совпал с основным или с зачётом.
+
+export function splitAcceptedAnswers(
+  correctAnswerId: string,
+  acceptedAnswers?: string | null,
+  rejectedAnswers?: string | null
+): { accepted: string[]; rejected: string[] } {
+  const normalize = (value: string) => value.trim().toLowerCase().replace(/ё/g, 'е');
+  const split = (raw: string | null | undefined, sep: RegExp) =>
+    String(raw ?? '')
+      .split(sep)
+      .map(normalize)
+      .filter((t) => t.length > 0);
+
+  return {
+    accepted: [...split(correctAnswerId, /,/), ...split(acceptedAnswers, /;/)],
+    rejected: split(rejectedAnswers, /;/),
+  };
+}
+
+export function isAcceptedAnswer(
+  answer: MatchAnswer,
+  correctAnswerId: string,
+  acceptedAnswers?: string | null,
+  rejectedAnswers?: string | null
+): boolean {
+  const normalize = (value: string) => value.trim().toLowerCase().replace(/ё/g, 'е');
+  const submitted = normalize(answer.team_answer);
+  if (!submitted) return false;
+
+  const { accepted, rejected } = splitAcceptedAnswers(correctAnswerId, acceptedAnswers, rejectedAnswers);
+  if (rejected.includes(submitted)) return false;
+  return accepted.includes(submitted);
+}

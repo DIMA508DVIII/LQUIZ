@@ -1,0 +1,20 @@
+node_modules/
+dist/
+.env
+*.local
+
+# SQLite (игра и служебные журналы)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Логи и мусор
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Python-кэш инструментов
+__pycache__/
+*.pyc

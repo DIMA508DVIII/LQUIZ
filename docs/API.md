@@ -1,0 +1,545 @@
+# LQUIZ — REST API Reference
+
+## Base URL
+
+```
+http://localhost:3000
+```
+
+## Authentication
+
+Admin endpoints require authentication via one of these methods:
+
+| Method | Format | Example |
+|--------|--------|---------|
+| Query param | `?admin_token=TOKEN` | `?admin_token=ABCD1234` |
+| Query param (алиас) | `?token=TOKEN` | `?token=ABCD1234` |
+| Bearer header | `Authorization: Bearer TOKEN` | `Authorization: Bearer ABCD1234` |
+
+Token is passed as CLI arg `[8]` or `ADMIN_TOKEN` env var. Case-insensitive matching.
+Сравнение — постоянное по времени (`crypto.timingSafeEqual`).
+
+### Rate limiting
+
+Лимит стоит **перед** проверкой токена, поэтому перебор токена упирается в 429,
+а не в 401-логи.
+
+| Группа | Endpoints | Лимит |
+|---|---|---|
+| Панели | `GET /dashboard`, `/admin/answers`, `/admin/questions-arch`, `/admin/questions-bank` | 60 запросов/мин на IP |
+| Мутации | `POST /admin/start-game`, `/admin/toggle-correct`, `/admin/set-answer`, `/admin/accept-hint` | 10 запросов/мин на IP |
+
+При исчерпании:
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 37
+X-RateLimit-Remaining: 0
+
+{"error":"Слишком много запросов, попробуйте позже","retryAfterSec":37}
+```
+
+`/status` и раздача статики не ограничены. Панели перезапрашивают себя раз в
+5 секунд (12 запросов/мин на вкладку), поэтому 60 оставляет запас на пять
+вкладок с одного адреса.
+
+---
+
+## Endpoints
+
+### Team client
+
+```
+GET /
+GET /client.html?gameId=GM1&team=Команда-1
+```
+
+No auth. Отдаёт одностраничный клиент команды; он сам открывает `/quiz`.
+
+---
+
+### Health Check
+
+```
+GET /status
+```
+
+No auth required. Returns:
+
+```json
+{
+  "status": "ok",
+  "timestamp": 1712345678901,
+  "gameId": "GM1",
+  "state": "IDLE",
+  "questions": 36,
+  "archived": 78
+}
+```
+
+---
+
+### Dashboard
+
+```
+GET /dashboard?admin_token=YOUR_TOKEN
+```
+
+Auth: **Required**
+
+Returns HTML dashboard page showing:
+
+- Current question text
+- Live answer submissions with checkboxes (toggle-correct)
+- Live leaderboard table
+- Ready team list
+
+---
+
+### Start Game
+
+```
+POST /admin/start-game?admin_token=YOUR_TOKEN
+```
+
+Auth: **Required**
+
+Triggers game start: calls `gameManager.startGame(gameId)`, which begins the round cycle and broadcasts the first `NEW_QUESTION`. Returns:
+
+```json
+{
+  "message": "Game started",
+  "gameId": "GM1"
+}
+```
+
+---
+
+### Toggle Answer Correctness
+
+```
+POST /admin/toggle-correct?admin_token=YOUR_TOKEN
+```
+
+Auth: **Required**
+
+Body:
+
+```json
+{
+  "gameId": "GM1",
+  "questionId": 1,
+  "teamId": "Команда-1",
+  "value": true
+}
+```
+
+Sets `is_correct` flag on the answer, recomputes leaderboard. Returns:
+
+```json
+{
+  "success": true
+}
+```
+
+---
+
+### Answer Audit
+
+```
+GET /admin/answers?admin_token=YOUR_TOKEN
+```
+
+Auth: **Required**
+
+Returns HTML audit panel with:
+
+- Start game button
+- Answers table with editable correctness checkboxes
+- Leaderboard table
+- Ready team list
+
+---
+
+### Questions Archive
+
+```
+GET /admin/questions-arch?admin_token=YOUR_TOKEN&limit=50&offset=0&gameId=GM1
+```
+
+Auth: **Required**
+
+Query params:
+
+| Param | Default | Description |
+|-------|---------|-------------|
+| `limit` | 50 | Page size (максимум 500) |
+| `offset` | 0 | Page offset |
+| `gameId` | — | Только вопросы этой комнаты; пусто — все комнаты |
+
+Returns HTML table with paginated questions. Порядок — как в игре: свежая
+комната сверху, внутри комнаты по номеру показа.
+
+| Column | Description |
+|--------|-------------|
+| `№` | `question_no` — номер показа в комнате (1..N); «—» у строк до миграции |
+| `Текст вопроса` | `question_text` |
+| `Ответ` | `correct_answer_id` |
+| `Пакет` | `package_id` (+ `· DL 4.7` — TrueDL пакета, если заполнен) |
+| `Источник` | `source_file` (`question_bank` или путь к JSON) |
+| `Комната` | `game_id` |
+| `Сыгран` | `played_at`, для старых строк — `created_at` |
+
+Сверху — чипы-переключатели комнат (ссылки с `gameId`), внизу — пагинация,
+которая сохраняет фильтр.
+
+---
+
+### Bank Questions (очередь на ответы)
+
+```
+GET /admin/questions-bank?admin_token=YOUR_TOKEN&pkg=PICS_OCR&needs=1&answer=no&hint=yes&limit=50&offset=0
+```
+
+Auth: **Required**. Только чтение: страница показывает, что лежит в банке, что
+ждёт ответа, чему нужна картинка и где модель уже предложила подсказку.
+
+| Param | Default | Description |
+|-------|---------|-------------|
+| `limit` | 50 | Размер страницы (максимум 500) |
+| `offset` | 0 | Смещение |
+| `pkg` | — | `package_id` (чипы-пакеты сверху) |
+| `needs` | — | `0` — картинка не нужна, `1` — без картинки не понять, `n` — не размечено |
+| `answer` | — | `no` — без ответа, `yes` — с ответом |
+| `hint` | — | `yes` — есть подсказка локальной модели, `no` — нет |
+| `echo` | `no` | `no` — только осмысленные подсказки, `yes` — только «эхо» вопроса, `all` — все |
+| `conf` | — | `высокая` / `средняя` / `низкая` — уверенность модели |
+
+| Column | Description |
+|--------|-------------|
+| `Пакет` | `package_id` (+ `· DL 4.7` — TrueDL пакета, если заполнен) |
+| `Картинка` | `needs_media`: «нужна» / «не нужна» / «?» (не размечено) |
+| `Тип` | `media_kind` |
+| `Фото` | миниатюра по `media_path` со ссылкой на оригинал |
+| `Вопрос` | `question_text` (обрезан до 260 символов) |
+| `Ответ` | `answer` банка; «—» значит вопрос ещё не играбельный |
+| `Подсказка ИИ` | `answer_suggestions.answer` + `confidence`; это ПРЕДЛОЖЕНИЕ модели (~13% точности), а не ответ банка. Бейдж «маска из вопроса» / «обрывок» / «слово из вопроса» — `echo_reason` |
+| `Действие` | кнопки «Принять» (подсказка модели) и «Записать» (свой ответ) |
+
+---
+
+### Accept Answer Hint
+
+```
+POST /admin/accept-hint?admin_token=YOUR_TOKEN
+Content-Type: application/json
+
+{"questionKey": "q_408e7bd2adefca03"}
+```
+
+Auth: **Required**. Переносит подсказку модели в `question_bank.answer` и
+удаляет её из `answer_suggestions` (одной транзакцией).
+
+| Code | Body | Когда |
+|------|------|-------|
+| 200 | `{"ok":true,"answer":"очки"}` | подсказка принята |
+| 400 | `{"ok":false,"error":"questionKey is required"}` | пустой ключ |
+| 409 | `{"ok":false,"error":"подсказки для этого вопроса нет"}` | подсказку уже приняли, она «эхо» и не создавалась, ключ неверный |
+| 409 | `{"ok":false,"error":"у вопроса уже есть ответ"}` | ответ заполнен раньше — не перетираем |
+
+---
+
+### Set Bank Answer (свой ответ)
+
+```
+POST /admin/set-answer?admin_token=YOUR_TOKEN
+Content-Type: application/json
+
+{"questionKey": "q_026951a0ae8e79ba", "answer": "подкаблучник", "overwrite": false}
+```
+
+Auth: **Required**. Записывает ответ в `question_bank.answer` и удаляет подсказку
+модели. Подряд идущие пробелы схлопываются, ответ обрезается по краям.
+
+| Code | Body | Когда |
+|------|------|-------|
+| 200 | `{"ok":true,"answer":"подкаблучник"}` | записано |
+| 400 | `{"ok":false,"error":"questionKey is required"}` | пустой ключ |
+| 404 | `{"ok":false,"error":"вопроса нет в банке"}` | неизвестный ключ |
+| 409 | `{"ok":false,"error":"у вопроса уже есть ответ"}` | нужен `overwrite: true` |
+| 409 | `{"ok":false,"error":"пустой ответ"}` | ответ из одних пробелов |
+
+---
+
+### Сложность пакета и правила зачёта
+
+Сложность — характеристика **пакета** (как TrueDL на rating.chgk.info), а не отдельного
+вопроса. Хранится в таблице `packages`:
+
+| Поле | Тип | Смысл |
+|---|---|---|
+| `package_id` | TEXT PK | идентификатор пакета (из имени файла колоды) |
+| `title` | TEXT | человекочитаемое название, если известно |
+| `difficulty_dl` | REAL | TrueDL пакета; `NULL` — не заполнено (не «ноль») |
+| `difficulty_source` | TEXT | откуда значение: `rating.chgk.info`, `вручную`, `из файла пакета` |
+
+При сидинге комнаты значение пакета копируется в `questions.difficulty` — так вопросам
+пакета достаётся одна и та же сложность, а `NULL` остаётся `NULL`.
+
+Зачёт и незачёт — тоже данные пакета, поля `question_bank.accepted_answers` /
+`rejected_answers` (и их копии в `questions`): зачёт даёт `POINTS_PER_CORRECT` очков,
+незачёт — 0, даже если ответ совпал с официальным.
+
+```bash
+npx tsx scripts/set_pack_difficulty.mjs                                  # список пакетов и TrueDL
+npx tsx scripts/set_pack_difficulty.mjs --pack BINGO_TG --dl 4.7 --source rating.chgk.info
+```
+
+---
+
+### Static Assets
+
+```
+GET /images/*
+GET /media/*
+```
+
+`/images` — картинки из `qstns/images/`. `/media` — картинки, распознанные из
+скриншотов: раздаёт `qstns/qsns_pics/`, имя файла берётся из `media_path`
+банка (`qsns_pics/<файл>` → `/media/<файл>`, `images/<файл>` → `/images/<файл>`).
+Листинг каталогов закрыт, кириллица и пробелы в именах поддерживаются.
+
+**`@` и `,` в именах не кодируются.** `@fastify/static` декодирует путь через
+`decodeURI`, который не раскрывает зарезервированные символы: `photo_32%40….jpg`
+отдаёт 404, `photo_32@….jpg` — 200. Файлы с `#` через эти роуты недоступны (в
+`qsns_pics` такой один и ни к одному вопросу не привязан).
+
+---
+
+## Long polling protocol (без WebSocket и SSE)
+
+Клиент держит один висящий `GET /poll` и получает дельту событий после своего
+курсора `since`. Действия — обычные POST. Держать соединение «навсегда» не
+нужно: сервер сам отвечает по таймауту (по умолчанию 20 с), а клиент сразу
+открывает следующий запрос.
+
+### GET /poll
+
+| Param | Required | Description |
+|-------|----------|-------------|
+| `gameId` | Yes | Идентификатор комнаты (`token` — алиас старого клиента) |
+| `team` | Yes | Имя команды (`teamId` — алиас) |
+| `since` | No | Курсор: последний полученный `seq`. Без него сервер сразу отдаёт `seq` и `status` (первый заход, без ожидания) |
+| `timeout` | No | Сколько держать запрос, мс: по умолчанию 20000, максимум 25000 |
+
+Ответ:
+
+```json
+{
+  "seq": 12,
+  "firstSeq": 9,
+  "events": [
+    { "seq": 10, "type": "NEW_QUESTION", "questionId": 1, "questionText": "…" }
+  ],
+  "reset": false,
+  "aborted": false,
+  "status": { "type": "GAME_STATE", "state": "QUESTION", "timeLeft": 30000 }
+}
+```
+
+| Поле | Что значит |
+|---|---|
+| `seq` | Курсор: его клиент присылает в следующий запрос как `since` |
+| `events` | Всё строго после `since`, по порядку, без дублей |
+| `reset` | `true` — клиент отстал (буфер на 500 событий) или сервер перезапускался: дельту не отдаём, надо применить `status` и продолжить с `seq` |
+| `aborted` | `true` — запрос оборван (вкладка закрыта, сервер остановился); на такой ответ приходит `204` |
+| `status` | Тот же `GAME_STATE`, что раньше приходил кадром при подключении |
+
+Коды: `400` — нет `team`; `429` — в комнате больше `POLL_MAX_WAITERS`
+висящих запросов (200 по умолчанию); `204` — ожидание прервано.
+
+### POST /ready
+
+```json
+{ "gameId": "GM1", "team": "Команда-1" }
+```
+
+Ответ: `{ "ok": true, "readyTeams": ["Команда-1"] }`. Комнате сразу уходит
+событие `TEAM_READY_UPDATE`.
+
+### POST /answer
+
+```json
+{ "gameId": "GM1", "team": "Команда-1", "answer": "Ответ на вопрос", "questionId": 1 }
+```
+
+Ответ: `{ "ok": true, "onTime": true, "state": "QUESTION" }`. `onTime: false` —
+ответ пришёл вне активного вопроса (в БД он сохраняется с `is_on_time = 0`).
+Пустой `answer` или отсутствие `team` — `400`.
+
+### POST /start
+
+```json
+{ "gameId": "GM1", "team": "Команда-1", "token": "ADMIN_TOKEN" }
+```
+
+`403` без совпадающего `ADMIN_TOKEN`, `429` при повторном старте чаще раза в
+3 секунды (защита от двойного клика).
+
+### События (server → client, поле `events`)
+
+```json
+// Initial state — приходит в поле status первого ответа, а не событием
+{
+  "type": "GAME_STATE",
+  "gameId": "GM1",
+  "state": "IDLE",
+  "isActive": false,
+  "isPaused": false,
+  "questionId": null,
+  "questionIndex": null,
+  "questionText": "",
+  "timeLeft": 0,
+  "totalQuestions": 36,
+  "leaderboard": [],
+  "readyTeams": []
+}
+
+// New question active
+{
+  "type": "NEW_QUESTION",
+  "questionId": 1,
+  "questionIndex": 1,
+  "questionText": "Текст вопроса",
+  "timeLeft": 30000,
+  "totalQuestions": 36
+}
+
+// Time's up
+{ "type": "ROUND_ENDED", "questionId": 1 }
+
+// Show correct answer (сразу после ROUND_ENDED; скоринг — через ENDING_MS = 1.5s)
+{
+  "type": "SHOW_CORRECT_ANSWER",
+  "questionId": 1,
+  "answer": "Правильный ответ",
+  "correctAnswer": "Правильный ответ",
+  "comment": "Комментарий"
+}
+
+// Leaderboard updated
+{
+  "type": "LEADERBOARD_UPDATE",
+  "leaderboard": [
+    { "team_id": "Команда-1", "score": 30 },
+    { "team_id": "Команда-2", "score": 20 }
+  ]
+}
+
+// Game over
+{
+  "type": "GAME_OVER",
+  "leaderboard": [ { "team_id": "Команда-1", "score": 30 } ],
+  "finalScore": 30
+}
+
+// Paused (раз в PAUSE_AFTER_QUESTIONS вопросов; 0 отключает паузы)
+{
+  "type": "GAME_PAUSED",
+  "reason": "Pause after question 12",
+  "message": "Перерыв после вопроса 12",
+  "durationMs": 30000,
+  "duration": 30000
+}
+
+// Resuming
+{ "type": "GAME_RESUMING", "message": "Игра продолжается", "duration": 0 }
+
+// Team ready list
+{ "type": "TEAM_READY_UPDATE", "readyTeams": ["Команда-1", "Команда-2"] }
+```
+
+Каждое событие несёт свой `seq` — по нему клиент и двигает курсор.
+
+### Переменные окружения транспорта
+
+| Переменная | По умолчанию | Что задаёт |
+|---|---|---|
+| `POLL_MAX_WAITERS` | 200 | Висящих `/poll` на комнату; лишние получают `429` |
+| `POLL_MAX_EVENTS` | 500 | Глубина буфера событий на комнату (старше — `reset`) |
+| `POLL_GRACE_MS` | 30000 | Сколько комната считается «живой» после последнего опроса |
+
+---
+
+## Client Example
+
+```javascript
+let cursor = null;
+
+async function pollLoop() {
+  for (;;) {
+    const qs = new URLSearchParams({ gameId: 'GM1', team: 'Команда-1', timeout: '20000' });
+    if (cursor !== null) qs.set('since', String(cursor));
+
+    const res = await fetch(`/poll?${qs}`, { cache: 'no-store' });
+    if (res.status === 204) continue;                 // прервано остановкой сервера
+    if (res.status === 429) { await sleep(1500); continue; }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const data = await res.json();
+    if (cursor === null || data.reset) applyStatus(data.status);
+
+    for (const event of data.events) {
+      switch (event.type) {
+        case 'NEW_QUESTION':
+          displayQuestion(event.questionId, event.questionText);
+          startTimer(event.timeLeft);
+          break;
+        case 'ROUND_ENDED':
+          stopTimer();
+          break;
+        case 'SHOW_CORRECT_ANSWER':
+          showCorrectAnswer(event.correctAnswer);
+          break;
+        case 'LEADERBOARD_UPDATE':
+          updateLeaderboard(event.leaderboard);
+          break;
+        case 'GAME_OVER':
+          showGameOver(event.leaderboard);
+          return;
+      }
+    }
+    cursor = data.seq;
+  }
+}
+
+async function submitAnswer(answer, questionId) {
+  await fetch('/answer', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ gameId: 'GM1', team: 'Команда-1', questionId, answer }),
+  });
+}
+```
+
+---
+
+## Changelog
+
+### 2026-11-28 — длинный опрос вместо WebSocket
+
+- Транспорт игры: `GET /poll` (курсор `since`), действия — `POST /ready`,
+  `/answer`, `/start`. Маршрут `ws://…/quiz` удалён, зависимость
+  `@fastify/websocket` убрана.
+- События те же, но приходят дельтой в поле `events`; `GAME_STATE` отдаётся
+  в поле `status` первого ответа и после `reset`.
+- Новые лимиты: `POLL_MAX_WAITERS` (200), `POLL_MAX_EVENTS` (500),
+  `POLL_GRACE_MS` (30 с).
+
+### 2026-11-02 — архив вопросов
+
+- `GET /admin/questions-arch` поддерживает `?gameId=`; порядок строк — как в игре.
+- Колонки: `№` (`question_no`), `Комната` (`game_id`), `Сыгран` (`played_at`)
+  вместо одного `id`.
+- `archived` в `/status` — число показов (строк архива), а не число уникальных
+  текстов: вопрос, сыгранный в двух комнатах, даёт две строки.

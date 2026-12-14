@@ -13,6 +13,12 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeText, questionKey } from './question_key.js';
 import { extractInlineMedia } from './media_url.js';
+import {
+  cleanStoredAnswer,
+  parseZachetList,
+  splitAnswerSections,
+  zachetFromAnswer,
+} from './answer_clean.js';
 import { getInstance } from './db.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -112,13 +118,15 @@ export function cleanQuestionText(raw: unknown): string {
     .trim();
 }
 
-// Ответы иногда содержат дописанный через «Комментарий:» текст и «***».
+// Ответы иногда содержат дописанные «Комментарий:» / «Зачёт:» и «***».
+// Хвост «Зачёт:» в answer делал вопрос незачитываемым (сравнение шло с целой
+// строкой вместе с «Зачёт: психотерапевт…»), поэтому теперь он отрезается:
+// хвост разбирается отдельно через zachetFromAnswer() в accepted_answers.
 export function cleanAnswer(raw: unknown): string {
-  let answer = cleanText(raw);
-  const cut = answer.search(/\n?\s*Комментари[йя]\s*:/i);
-  if (cut >= 0) answer = answer.slice(0, cut);
-  return answer.replace(/\s*\*{3,}\s*$/, '').trim();
+  return cleanStoredAnswer(splitAnswerSections(raw).main);
 }
+
+export { zachetFromAnswer };
 
 // Комментарии из чат-экспорта идут с префиксом «[дата] А?Ч?Г?К?М ОТВЕТ:».
 export function cleanCommentary(raw: unknown): string | null {
@@ -158,13 +166,19 @@ export function cleanDifficulty(raw: unknown): number | null {
   return Math.round(Math.min(num, 30) * 100) / 100;
 }
 
-// Список ответов зачёта/незачёта: массив или строка через «;», «|» или перевод строки.
+// Список ответов зачёта/незачёта: массив или строка. Строка может прийти
+// с готовым «Зачёт:» и любым из разделителей «;», «|», запятая, перевод строки
+// (в пакетах встречается «Вал Адриана, Антонинов вал»).
 export function cleanAnswerList(raw: unknown): string | null {
-  const parts = Array.isArray(raw) ? raw.map((v) => cleanText(v)) : cleanText(raw).split(/[;|\n]+/);
-  const list = parts
-    .map((p) => p.replace(/^[:\-\s]+/, '').trim())
-    .filter((p) => p.length > 0);
-  return list.length ? [...new Set(list)].join('; ') : null;
+  if (Array.isArray(raw)) {
+    const list = raw
+      .map((v) => cleanStoredAnswer(v).replace(/^[:\-\s]+/, '').trim())
+      .filter((p) => p.length > 0);
+    return list.length ? [...new Set(list)].join('; ') : null;
+  }
+  const text = String(raw ?? '').replace(/^\s*(?:зач[её]т|незач[её]т)\s*:\s*/i, '');
+  if (!text.trim()) return null;
+  return parseZachetList(text.replace(/\|/g, ';'));
 }
 
 interface BankRow {
@@ -185,6 +199,8 @@ interface BankRow {
   difficulty?: number | null;
   accepted_answers?: string | null;
   rejected_answers?: string | null;
+  play_count?: number | null;
+  last_played_at?: string | null;
 }
 
 // Импорт всех questions*.json из каталога dir. Идемпотентен.
@@ -320,9 +336,10 @@ export function importQuestionsFromFiles(dir: string): FileImportStats[] {
         const tournament = cleanAttribution(item?.tournament);
         const sourceUrl = cleanAttribution(item?.source_url ?? item?.sourceUrl);
         const difficulty = cleanDifficulty(item?.difficulty ?? item?.сложность);
-        const acceptedAnswers = cleanAnswerList(
-          item?.accepted_answers ?? item?.acceptedAnswers ?? item?.accepted ?? item?.zachet
-        );
+        const acceptedAnswers =
+          cleanAnswerList(
+            item?.accepted_answers ?? item?.acceptedAnswers ?? item?.accepted ?? item?.zachet
+          ) ?? zachetFromAnswer(item?.answer);
         const rejectedAnswers = cleanAnswerList(
           item?.rejected_answers ?? item?.rejectedAnswers ?? item?.rejected ?? item?.nezachet
         );
@@ -430,7 +447,8 @@ export function loadBankDeck(limit: number, gameId = ''): BankDeck {
       // попадает только если картинка есть: иначе игрокам нечего показать.
       `SELECT question_key, question_text, answer, comment, package_id,
               media_path, media_kind, media_desc, needs_media,
-              difficulty, accepted_answers, rejected_answers
+              difficulty, accepted_answers, rejected_answers,
+              play_count, last_played_at
          FROM question_bank
         WHERE answer IS NOT NULL AND trim(answer) <> ''
           AND COALESCE(not_playable, 0) = 0
@@ -447,25 +465,15 @@ export function loadBankDeck(limit: number, gameId = ''): BankDeck {
       .get() as { cnt: number }
   ).cnt;
 
-  // Что и когда играли — по нормализованному тексту: ключа в архиве нет,
-  // а текст там ровно такой же, как в банке.
-  const playedRows = db
-    .prepare(
-      `SELECT question_text, MAX(COALESCE(played_at, created_at)) AS last
-         FROM questions_arch
-        GROUP BY question_text`
-    )
-    .all() as Array<{ question_text: string; last: string | null }>;
-
-  const playedAt = new Map<string, string>();
-  for (const row of playedRows) playedAt.set(normalizeText(row.question_text), row.last ?? '');
-
+  // Что уже играли — по счётчику в самом банке (play_count/last_played_at).
+  // Архив для этого не годится: он хранит только последнюю партию комнаты,
+  // и после третьей игры в той же комнате первая колода снова считалась свежей.
   const fresh: BankRow[] = [];
   const used: Array<{ row: BankRow; last: string }> = [];
   for (const row of playable) {
-    const last = playedAt.get(normalizeText(row.question_text));
-    if (last === undefined) fresh.push(row);
-    else used.push({ row, last });
+    const played = Number(row.play_count ?? 0) > 0;
+    if (!played) fresh.push(row);
+    else used.push({ row, last: row.last_played_at ?? '' });
   }
 
   // Свежие — в перемешанном порядке (сид от комнаты), игранные — от старых к новым.
@@ -507,6 +515,25 @@ export interface BankTotals {
   total: number;
   playable: number;
   missingAnswer: number;
+}
+
+// Пометить вопросы колоды сыгранными: вызывается при старте игры, когда колода
+// уже записана в комнату. Ротация следующего старта возьмёт другие свежие.
+export function markBankPlayed(keys: string[]): number {
+  if (keys.length === 0) return 0;
+  const db = getInstance();
+  const stmt = db.prepare(
+    `UPDATE question_bank
+        SET play_count = COALESCE(play_count, 0) + 1,
+            last_played_at = CURRENT_TIMESTAMP
+      WHERE question_key = ?`
+  );
+  const tx = db.transaction((list: string[]) => {
+    let changed = 0;
+    for (const key of list) changed += stmt.run(key).changes;
+    return changed;
+  });
+  return tx(keys);
 }
 
 export function bankTotals(): BankTotals {

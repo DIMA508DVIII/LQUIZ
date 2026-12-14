@@ -5,6 +5,7 @@
 
 import { getQuestions } from './db.js';
 import { mediaUrlFor } from './media_url.js';
+import { normalizeAnswer, answerVariants, rawAnswerParts } from './answer_clean.js';
 import * as dbAnswers from './db_answers.js';
 import type { GameConfig, DBQuestion, LeaderboardEntry, MatchAnswer } from './types.js';
 
@@ -26,6 +27,14 @@ export interface RoomReaperPolicy {
   hasSockets: (gameId: string) => boolean;
 }
 
+/**
+ * Доставка колоды в комнату перед стартом. Раньше вопросы сиделись один раз
+ * при запуске сервера, и второй турнир в той же комнате играл ту же колоду,
+ * а комната с другим gameId стартовала пустой. Теперь сервер подаёт эту функцию
+ * и она срабатывает на каждый старт игры — для любой комнаты.
+ */
+export type PrepareDeckFn = (gameId: string) => { count: number; label?: string };
+
 interface Room {
   state: GameState;
   questions: DBQuestion[];
@@ -38,6 +47,8 @@ interface Room {
   pauseTimer: NodeJS.Timeout | null;
   /** последнее событие в комнате — по нему работает сборка мусора */
   lastActivityAt: number;
+  /** момент конца текущего вопроса (ms) — из него считается остаток раунда */
+  questionDeadline: number | null;
 }
 
 function emptyRoom(): Room {
@@ -51,6 +62,7 @@ function emptyRoom(): Room {
     cooldownTimer: null,
     pauseTimer: null,
     lastActivityAt: Date.now(),
+    questionDeadline: null,
   };
 }
 
@@ -86,7 +98,8 @@ export class GameManager {
   constructor(
     private readonly broadcast: BroadcastFn,
     private readonly config: GameConfig,
-    reaper?: RoomReaperPolicy
+    reaper?: RoomReaperPolicy,
+    private readonly prepareDeck?: PrepareDeckFn
   ) {
     this.reaper = reaper;
   }
@@ -153,7 +166,10 @@ export class GameManager {
       questionText: question?.question_text ?? '',
       mediaUrl: mediaUrlFor(question?.media_path),
       mediaDesc: question?.media_desc ?? '',
-      timeLeft: room.state === 'QUESTION' ? this.config.ROUND_TIME_MS : 0,
+      timeLeft:
+        room.state === 'QUESTION' && room.questionDeadline
+          ? Math.max(0, room.questionDeadline - Date.now())
+          : 0,
       totalQuestions: room.questions.length,
       leaderboard: this.leaderboard(gameId),
       readyTeams: Array.from(room.ready),
@@ -163,6 +179,25 @@ export class GameManager {
   startGame(gameId: string): void {
     const room = this.getRoom(gameId);
     this.clearTimers(room);
+
+    // Колода собирается на каждый старт: повторная игра в той же комнате
+    // получает следующую порцию неигранных вопросов, а комната с другим
+    // gameId — свою колоду, а не пустую таблицу.
+    if (this.prepareDeck) {
+      try {
+        const prepared = this.prepareDeck(gameId);
+        if (prepared?.label) {
+          console.log(`[GAME] ${gameId}: колода собрана — ${prepared.label}`);
+        }
+      } catch (err) {
+        console.error(`[GAME] ${gameId}: не удалось собрать колоду: ${(err as Error).message}`);
+        room.state = 'GAME_OVER';
+        room.questions = [];
+        room.currentIndex = -1;
+        this.broadcast(gameId, { type: 'GAME_OVER', leaderboard: [], finalScore: 0 });
+        return;
+      }
+    }
 
     room.questions = getQuestions(gameId).slice(0, this.config.TOTAL_QUESTIONS);
     room.currentIndex = -1;
@@ -200,6 +235,17 @@ export class GameManager {
 
     if (!question) {
       console.log(`[ANSWER] ${gameId}: ${teamId} — активного вопроса нет, ответ отброшен`);
+      return false;
+    }
+
+    // Опоздавший ответ не перезаписывает вовремя данный (см. saveAnswer):
+    // иначе верная команда теряет очко, если запрос дошёл после конца раунда.
+    const previous = dbAnswers.getAnswer(gameId, question.question_id, teamId);
+    if (!onTime && previous?.is_on_time) {
+      console.log(
+        `[ANSWER] ${gameId}: Q${question.question_id} ${teamId} «${brief(answerText, 60)}» — ` +
+          'опоздал, вовремя данный ответ сохранён'
+      );
       return false;
     }
 
@@ -293,6 +339,7 @@ export class GameManager {
 
     const question = room.questions[room.currentIndex];
     room.state = 'QUESTION';
+    room.questionDeadline = Date.now() + this.config.ROUND_TIME_MS;
 
     this.broadcast(gameId, {
       type: 'NEW_QUESTION',
@@ -319,6 +366,7 @@ export class GameManager {
     if (!question) return;
 
     room.state = 'ENDING';
+    room.questionDeadline = null;
     this.broadcast(gameId, { type: 'ROUND_ENDED', questionId: question.question_id });
 
     this.broadcast(gameId, {
@@ -430,26 +478,32 @@ export class GameManager {
 //  Проверка ответа: основной ответ + зачёт (доп. ответы), минус незачёт
 // -----------------------------------------------------------------
 //
-// Основной ответ разбивается по запятой (историческое правило пакетов),
-// зачёт/незачёт — по «;» (см. cleanAnswerList в question_bank.ts).
+// Основной ответ и зачёт разбиваются по запятой и «;» (в пакетах встречаются
+// оба разделителя: «Вал Адриана, Антонинов вал» в зачёте, «а, б» в ответе).
 // Незачёт сильнее любого совпадения: если ответ игрока есть в rejected_answers,
 // он не засчитывается, даже когда совпал с основным или с зачётом.
+//
+// Сравнение идёт через normalizeAnswer (см. answer_clean.ts): регистр, ё/е,
+// кавычки, HTML-сущности, пробелы, ведущее «Ответ:» и хвостовая пунктуация
+// не важны — иначе 254 из 400 ответов банка с точкой на конце не засчитывались
+// бы игроку, который ввёл ответ без точки. Для ответов со скобками
+// («[Владимир Яковлевич] Ворошилов») принимаются все варианты написания.
 
 export function splitAcceptedAnswers(
   correctAnswerId: string,
   acceptedAnswers?: string | null,
   rejectedAnswers?: string | null
 ): { accepted: string[]; rejected: string[] } {
-  const normalize = (value: string) => value.trim().toLowerCase().replace(/ё/g, 'е');
+  const normalize = (value: string) => normalizeAnswer(value);
   const split = (raw: string | null | undefined, sep: RegExp) =>
-    String(raw ?? '')
-      .split(sep)
-      .map(normalize)
-      .filter((t) => t.length > 0);
+    rawAnswerParts(raw, sep).map(normalize).filter((t) => t.length > 0);
 
   return {
-    accepted: [...split(correctAnswerId, /,/), ...split(acceptedAnswers, /;/)],
-    rejected: split(rejectedAnswers, /;/),
+    accepted: [
+      ...split(correctAnswerId, /[,;]/),
+      ...split(acceptedAnswers, /[,;]/),
+    ],
+    rejected: split(rejectedAnswers, /[;,\n]/),
   };
 }
 
@@ -459,11 +513,20 @@ export function isAcceptedAnswer(
   acceptedAnswers?: string | null,
   rejectedAnswers?: string | null
 ): boolean {
-  const normalize = (value: string) => value.trim().toLowerCase().replace(/ё/g, 'е');
-  const submitted = normalize(answer.team_answer);
+  const submitted = normalizeAnswer(answer.team_answer);
   if (!submitted) return false;
 
-  const { accepted, rejected } = splitAcceptedAnswers(correctAnswerId, acceptedAnswers, rejectedAnswers);
+  const rejected = rawAnswerParts(rejectedAnswers, /[;,\n]/).map(normalizeAnswer);
   if (rejected.includes(submitted)) return false;
-  return accepted.includes(submitted);
+
+  // Варианты считаем по сырым частям, чтобы сохранить скобки и кавычки.
+  const variants = new Set<string>();
+  for (const part of rawAnswerParts(correctAnswerId, /[,;]/)) {
+    for (const v of answerVariants(part)) variants.add(v);
+  }
+  for (const part of rawAnswerParts(acceptedAnswers, /[,;]/)) {
+    for (const v of answerVariants(part)) variants.add(v);
+  }
+  variants.delete('');
+  return variants.has(submitted);
 }

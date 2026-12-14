@@ -12,6 +12,7 @@ import { dirname as pathDirname, resolve } from 'node:path';
 import { normalizeText, questionKey } from './question_key.js';
 import { extractInlineMedia } from './media_url.js';
 import { classifyHintEcho } from './hint_echo.js';
+import { mainAnswerFrom, zachetFromAnswer } from './answer_clean.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -227,7 +228,7 @@ export function closeInstance(): void {
 // Версия схемы БД. Растёт вместе с миграциями; база помнит свою версию в
 // PRAGMA user_version, а журнал применённых шагов лежит в schema_migrations.
 // Правило: шаг с версией N выполняется ровно один раз и переводит схему N-1 → N.
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 6;
 
 interface SchemaStep {
   version: number;
@@ -278,6 +279,20 @@ const SCHEMA_STEPS: SchemaStep[] = [
       ensurePackagesTable();
     },
   },
+  {
+    version: 5,
+    name: 'ротация колоды: play_count и last_played_at в question_bank',
+    run: () => {
+      ensureBankPlayColumns();
+    },
+  },
+  {
+    version: 6,
+    name: 'ответы банка: хвостовое «Зачёт:» в accepted_answers, чистка пунктуации',
+    run: () => {
+      normalizeBankAnswers();
+    },
+  },
 ];
 
 function createSchema(): void {
@@ -321,6 +336,91 @@ function createSchema(): void {
       `🔧 [DB] схема ${version} → ${step.version} «${step.name}»: ${Date.now() - started} мс`
     );
   }
+}
+
+// Шаг 5: ротация колоды «по сыгранности» хранится в самом банке.
+// Раньше признак «уже играли» брался из questions_arch, но архив хранит только
+// последнюю партию комнаты (ключ game_id+question_no): после третьей игры в той
+// же комнате первая колода снова выглядела свежей. play_count/last_played_at
+// переживают переигровки и не зависят от комнаты.
+function ensureBankPlayColumns(): void {
+  const dbRef = getInstance();
+  const columns = new Set(
+    (dbRef.prepare("PRAGMA table_info('question_bank')").all() as Array<{ name: string }>).map(
+      (c) => c.name
+    )
+  );
+  if (!columns.has('play_count')) {
+    dbRef.exec('ALTER TABLE question_bank ADD COLUMN play_count INTEGER DEFAULT 0');
+  }
+  if (!columns.has('last_played_at')) {
+    dbRef.exec('ALTER TABLE question_bank ADD COLUMN last_played_at TEXT');
+  }
+  dbRef.exec('CREATE INDEX IF NOT EXISTS idx_bank_play ON question_bank(play_count, last_played_at)');
+
+  // Бэкфилл на существующей базе: то, что уже есть в архиве показов, считаем
+  // сыгранным — иначе после миграции колода начнётся со старых вопросов.
+  const archived = dbRef
+    .prepare(
+      `SELECT question_text, MAX(COALESCE(played_at, created_at)) AS last
+         FROM questions_arch
+        GROUP BY question_text`
+    )
+    .all() as Array<{ question_text: string; last: string | null }>;
+  const mark = dbRef.prepare(
+    `UPDATE question_bank
+        SET play_count = CASE WHEN COALESCE(play_count, 0) = 0 THEN 1 ELSE play_count END,
+            last_played_at = ?
+      WHERE question_text_norm = ? AND COALESCE(play_count, 0) = 0`
+  );
+  for (const row of archived) {
+    mark.run(row.last ?? null, normalizeText(row.question_text));
+  }
+}
+
+// Шаг 6: «Зачёт: …», прилипший к answer, уезжает в accepted_answers, а хвостовая
+// пунктуация (254 из 400 ответов кончались точкой) снимается. Правила — те же,
+// что у импортёра (answer_clean.ts), поэтому переимпорт не создаст дубль.
+function normalizeBankAnswers(): void {
+  const dbRef = getInstance();
+  const rows = dbRef
+    .prepare(
+      "SELECT question_key, answer, accepted_answers FROM question_bank WHERE answer IS NOT NULL AND trim(answer) <> ''"
+    )
+    .all() as Array<{ question_key: string; answer: string; accepted_answers: string | null }>;
+  const update = dbRef.prepare(
+    'UPDATE question_bank SET answer = ?, accepted_answers = ? WHERE question_key = ?'
+  );
+
+  let answered = 0;
+  let zachetAdded = 0;
+  for (const row of rows) {
+    const cleanAnswerText = mainAnswerFrom(row.answer);
+    const zachet = zachetFromAnswer(row.answer);
+    const hadZachetInAnswer = zachet !== null;
+    let accepted = row.accepted_answers;
+    if (zachet) {
+      if (!accepted || !accepted.trim()) {
+        accepted = zachet;
+      } else {
+        const existing = accepted.split(';').map((s) => s.trim()).filter(Boolean);
+        const additions = zachet
+          .split('; ')
+          .filter((z) => !existing.some((e) => e.toLowerCase() === z.toLowerCase()));
+        if (additions.length) accepted = [...existing, ...additions].join('; ');
+      }
+    }
+    const changedText = cleanAnswerText !== row.answer;
+    const changedAccepted = (accepted ?? null) !== (row.accepted_answers ?? null);
+    if (changedText || changedAccepted) {
+      update.run(cleanAnswerText, accepted ?? null, row.question_key);
+      answered += 1;
+      if (hadZachetInAnswer) zachetAdded += 1;
+    }
+  }
+  console.log(
+    `🔧 [DB] ответы банка: обновлено ${answered} из ${rows.length}, «Зачёт:» перенесён в accepted_answers у ${zachetAdded}`
+  );
 }
 
 function createTables(): void {

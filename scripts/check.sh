@@ -58,6 +58,12 @@ if npx tsx scripts/test_acceptance.mjs; then :; else bad "правила зач�
 step "длинный опрос (юнит)"
 if npx tsx scripts/test_polling.mjs; then :; else bad "юнит-тесты длинного опроса"; fi
 
+step "опоздавший ответ (юнит)"
+if npx tsx scripts/test_late_answer.mjs; then :; else bad "опоздавший ответ затирает вовремя данный"; fi
+
+step "колода на старт игры"
+if npx tsx scripts/test_deck_rotation.mjs; then :; else bad "колода не пересобирается на старт игры"; fi
+
 # Бот как параметр сервера (BOT=1) перед стартом зовёт `bot.mjs --check`.
 # Проверяем оба исхода без модели: есть/нет — код выхода 0/3.
 step "бот: проверка модели (--check)"

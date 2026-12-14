@@ -8,14 +8,13 @@ import { join, dirname, resolve, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync, readFileSync } from 'fs';
 import { networkInterfaces } from 'os';
-import { promises as fs } from 'fs';
 import { registerAdminRoutes } from './admin.js';
 import { GameManager } from './game.js';
 import { registerPollRoutes } from './poll.js';
 import { startBot, type BotHandle } from './bot_runner.js';
 import { pollBroker } from './poll_broker.js';
 import * as db from './db.js';
-import { loadBankDeck, packageIdForFile } from './question_bank.js';
+import { loadBankDeck, markBankPlayed, packageIdForFile } from './question_bank.js';
 import { extractInlineMedia } from './media_url.js';
 import type { GameConfig, RawQuestion } from './types.js';
 
@@ -38,7 +37,7 @@ const ROOM_GC_INTERVAL_MS = Number(process.env.ROOM_GC_INTERVAL_MS ?? 60_000);
 //  Загрузка вопросов из JSON в БД комнаты
 // -----------------------------------------------------------------
 
-async function resolveQuestionsFile(filePath: string): Promise<string> {
+function resolveQuestionsFile(filePath: string): string {
   const candidates = [
     filePath,
     resolve(process.cwd(), filePath),
@@ -47,12 +46,7 @@ async function resolveQuestionsFile(filePath: string): Promise<string> {
   ];
 
   for (const candidate of candidates) {
-    try {
-      await fs.access(candidate);
-      return candidate;
-    } catch {
-      // пробуем следующий вариант
-    }
+    if (existsSync(candidate)) return candidate;
   }
 
   throw new Error(`Questions file not found. Tried: ${candidates.join(', ')}`);
@@ -65,15 +59,12 @@ export interface SeededDeck {
   label: string;
 }
 
-async function seedQuestionsFromJSON(
-  gameId: string,
-  filePath: string
-): Promise<SeededDeck> {
-  const targetPath = await resolveQuestionsFile(filePath);
+function seedQuestionsFromJSON(gameId: string, filePath: string, limit: number): SeededDeck {
+  const targetPath = resolveQuestionsFile(filePath);
   // Пакет — по имени файла (та же логика, что при импорте в банк): раньше здесь
   // стоял хардкод KRUG_SET, и любой другой JSON архивировался как KRUG_SET.
   const packageId = packageIdForFile(basename(targetPath));
-  const raw = JSON.parse(await fs.readFile(targetPath, 'utf-8')) as RawQuestion[] | { questions: RawQuestion[] };
+  const raw = JSON.parse(readFileSync(targetPath, 'utf-8')) as RawQuestion[] | { questions: RawQuestion[] };
   const list = Array.isArray(raw) ? raw : raw.questions;
 
   // Раздатка может быть тегом внутри текста (<img src="/images/…">): клиент
@@ -100,7 +91,9 @@ async function seedQuestionsFromJSON(
 
   // Игра идёт в порядке возрастания question_id (getQuestions сортирует так же),
   // поэтому номер показа = место в этом порядке, а не порядок в JSON.
-  const playOrder = [...questions].sort((a, b) => a.id - b.id);
+  // В архив пишем только то, что реально попадёт в игру (TOTAL_QUESTIONS):
+  // раньше комнату с лимитом 3 записывали в архив на все 213 вопросов файла.
+  const playOrder = [...questions].sort((a, b) => a.id - b.id).slice(0, limit);
   playOrder.forEach((q, index) => {
     db.archiveQuestion(
       {
@@ -154,6 +147,9 @@ function seedQuestionsFromBank(gameId: string, limit: number): SeededDeck {
   }));
 
   db.saveQuestions(gameId, questions, 'BANK');
+  // Отмечаем колоду сыгранной здесь, на старте игры: следующий старт (в этой
+  // же комнате или в другой) возьмёт другие свежие вопросы.
+  markBankPlayed(deck.questions.map((q) => q.key));
 
   deck.questions.forEach((q, index) => {
     db.archiveQuestion(
@@ -258,6 +254,14 @@ export async function bootstrap(config: GameConfig): Promise<void> {
   // чтобы админка успела дочитать итоги (см. GameManager.reap()).
   // Транспорт — длинный опрос: события складываются в журнал pollBroker,
   // а висящие GET /poll забирают их по курсору since.
+  // Колода подаётся на каждый старт игры (prepareDeck): повторный турнир в той
+  // же комнате получает следующую порцию неигранных вопросов, а комната с
+  // другим gameId — свою колоду. Раньше вопросы сиделись один раз при запуске.
+  const prepareDeck = (gameId: string): SeededDeck =>
+    config.QUESTIONS_FILE
+      ? seedQuestionsFromJSON(gameId, config.QUESTIONS_FILE, config.TOTAL_QUESTIONS)
+      : seedQuestionsFromBank(gameId, config.TOTAL_QUESTIONS);
+
   const gameManager = new GameManager(
     (gameId, message) => {
       pollBroker.append(gameId, message);
@@ -266,25 +270,28 @@ export async function bootstrap(config: GameConfig): Promise<void> {
     {
       idleMs: ROOM_IDLE_MS,
       hasSockets: (gameId) => pollBroker.hasPollers(gameId),
-    }
+    },
+    prepareDeck
   );
 
-  // 3. Вопросы: явный JSON, иначе — банк question_bank.
+  // 3. Режим вопросов: явный JSON или банк. Сами вопросы в БД здесь не пишем —
+  // это делает prepareDeck на старте игры (одна точка правды для всех комнат).
   // В JSON-режиме комната по умолчанию называется по пакету (имя файла):
   // запуск «из коробки» даёт комнату SBR_4, а не безымянную GM1. Явно заданный
   // GAME_ID (аргумент или env) не переопределяется.
-  let deck: SeededDeck;
+  let deckMode: string;
   if (config.QUESTIONS_FILE) {
+    const resolved = resolveQuestionsFile(config.QUESTIONS_FILE);
+    const derived = packageIdForFile(basename(resolved));
     if (!config.GAME_ID_EXPLICIT) {
-      const resolved = await resolveQuestionsFile(config.QUESTIONS_FILE);
-      const derived = packageIdForFile(basename(resolved));
-      console.log(`🏷️  GAME_ID не задан — комната по имени пакета: ${derived}`);
       config.GAME_ID = derived;
+      console.log(`🏷️  GAME_ID не задан — комната по имени пакета: ${derived}`);
     }
-    deck = await seedQuestionsFromJSON(config.GAME_ID, config.QUESTIONS_FILE);
+    deckMode = `пакет ${derived} (${basename(resolved)})`;
   } else {
-    deck = seedQuestionsFromBank(config.GAME_ID, config.TOTAL_QUESTIONS);
+    deckMode = `колода из банка (до ${config.TOTAL_QUESTIONS} вопросов)`;
   }
+  console.log(`🎲 Комната ${config.GAME_ID} · ${deckMode} — колода собирается на каждый старт игры`);
 
   // 4. Транспорт игры: длинный опрос (GET /poll) + действия POST /ready|/answer|/start
   registerPollRoutes(fastify, gameManager, config, pollBroker);
@@ -345,7 +352,7 @@ export async function bootstrap(config: GameConfig): Promise<void> {
     console.log(`🎮 Клиент команды: ${address}/?gameId=${config.GAME_ID}&team=Team1`);
     // Что именно в комнате: gameId — это комната, а не пакет, поэтому пакет
     // печатаем отдельно (в режиме банка их несколько).
-    console.log(`🎲 Комната ${config.GAME_ID} · ${deck.label}`);
+    console.log(`🎲 Комната ${config.GAME_ID} · ${deckMode}`);
 
     // Бот-команда вместе с сервером (BOT=1). Модель может быть недоступна —
     // тогда в логе остаётся причина, а игра идёт как обычно, без бота.

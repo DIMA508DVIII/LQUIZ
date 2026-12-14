@@ -19,10 +19,22 @@ export interface AnswerInput {
 
 export function saveAnswer(input: AnswerInput): MatchAnswer | undefined {
   const dbRef = getInstance();
+  // Опоздавший ответ не должен затирать вовремя данный: раньше здесь был
+  // INSERT OR REPLACE, и клик, дошедший после конца раунда (state ENDING),
+  // заменял верный ответ с is_on_time=1 на опоздавший с is_on_time=0 —
+  // скоринг такую команду очков лишал. Перезапись разрешена, только если
+  // прошлый ответ был опоздавшим (можно ответить вовремя) или новый —
+  // вовремя (команда передумала внутри раунда).
   const stmt = dbRef.prepare(`
-    INSERT OR REPLACE INTO match_answers
+    INSERT INTO match_answers
       (game_id, question_id, team_id, team_answer, is_correct, submitted_at, is_on_time)
     VALUES (?, ?, ?, ?, 0, CURRENT_TIMESTAMP, ?)
+    ON CONFLICT(game_id, question_id, team_id) DO UPDATE SET
+      team_answer = excluded.team_answer,
+      is_on_time  = excluded.is_on_time,
+      submitted_at = CURRENT_TIMESTAMP,
+      is_correct  = 0
+    WHERE match_answers.is_on_time = 0 OR excluded.is_on_time = 1
   `);
   stmt.run(
     input.game_id,

@@ -194,6 +194,7 @@ scripts/start.mjs     сборка + импорт колоды + сервер
 scripts/bot.mjs       бот-игрок (LLM по HTTP)
 scripts/convert_doc2json.py  DOCX (Balkan-2 и др.) → JSON вопросов
 scripts/check.sh      проверки
+.github/workflows/check.yml  CI: npm run check на push/PR
 docs/CONVERTER.md     описание конвертера DOCX → JSON
 docs/                 API, архитектура, известные проблемы, бэклог
 ```

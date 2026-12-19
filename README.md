@@ -103,6 +103,32 @@ cd android && ./gradlew :app:assembleRelease :host:assembleRelease
 `build_server.mjs` и `build_runtime.sh` поддерживают оба варианта и при отсутствии
 рабочей БД собирают её из `questions/` (только BINGO TG).
 
+## Конвертер DOCX → JSON (`scripts/convert_balkan_docx.py`)
+
+Скрипт на основе прежнего `convert_balkan.py`, но читает сам Word-файл `.docx`
+(стандартная библиотека Python 3, без `python-docx`). Пример — пакет
+«Балканский (а)синхрон» (`Turnir Balkan-2.docx`):
+
+```bash
+python3 scripts/convert_balkan_docx.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
+    -o questions_BALKAN_2.json --media-dir qstns/qsns_pics
+```
+
+- разбирает блоки «Вопрос N» (Ответ/Ответы, Зачёт/Зачет, Комментарий,
+  Источник/Источники, Автор), заголовки туров («Тур 2», «Редактор», «Тестеры»)
+  в вопросы не попадают;
+- картинки-раздатки из `word/media` сохраняет в `qstns/qsns_pics/inline_<sha1>.<ext>`
+  и прописывает в JSON поля `image`/`media_kind`/`needs_media` (обёртка
+  «Раздаточный материал» снимается, подпись остаётся) — файл сразу импортируется
+  `npm run import-bank -- <каталог>`; флаг `--embed-images` встраивает картинки
+  в текст как `data:image/...;base64` (старый формат);
+- `Зачёт:` остаётся в `answer` отдельной строкой — движок переносит его в
+  `accepted_answers`;
+- на `Turnir Balkan-2.docx`: 36 вопросов (id 1..36), 5 картинок-раздаток
+  (плюс иллюстрация в комментарии вопроса 14 в обычном режиме пропускается).
+  В публичной копии по-прежнему лежит только пакет BINGO TG; конвертер
+  предназначен для генерации других пакетов в рабочую копию.
+
 ## Вопросы
 
 В публичной копии намеренно только один пакет: `questions/questions_BINGO_TG.json` —
@@ -164,6 +190,7 @@ src/bot_runner.ts     старт бота дочерним процессом
 android/              Android-приложения (app — клиент, host — сервер на телефоне)
 scripts/start.mjs     сборка + импорт колоды + сервер
 scripts/bot.mjs       бот-игрок (LLM по HTTP)
+scripts/convert_balkan_docx.py  DOCX Balkan-2 → JSON вопросов
 scripts/check.sh      проверки
 docs/                 API, архитектура, известные проблемы, бэклог
 ```

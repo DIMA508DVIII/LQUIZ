@@ -64,13 +64,12 @@ PWA: `manifest.json` (`display: "standalone"`, иконки 192/512), `sw.js` т
 
 ## Импорт пакета «Морошка» (MOROSHKA.md)
 
-**Статус: сделано 2026-11-02.** Пакет `MOROSHKA` в банке: 34 вопроса с ответами,
-играбельных стало 188 (было 154). Скрипт — `tools/moroshka_to_json.py`,
-данные — `src/questions_moroshka.json`.
-
-Остаток: 3 вопроса (№15, 22, 33) не импортированы, потому что раздатка к ним —
-**картинка**, а клиент media пока не показывает (см. KNOWN_ISSUES, media). Вернуть
-их вместе с поддержкой картинок в клиенте.
+**Статус: сделано 2026-11-02; обновлено 2026-12-19.** Пакет `MOROSHKA` в банке:
+**37 вопросов** с ответами, включая №15, 22, 33 с картиночной раздаткой
+(3 картинки вынесены в `qstns/qsns_pics/inline_*.png`, у вопросов
+`needs_media=1`). Скрипт — `tools/moroshka_to_json.py` (флаг `--media-dir`,
+по умолчанию `qstns/qsns_pics`), данные — `src/questions_moroshka.json`.
+Маркеры `⟨IMG⟩` из комментариев-иллюстраций (№17, 21, 24, 34) вычищены.
 
 **Файл:** `/mnt/g/4GK/n8n_test/MOROSHKA.md` — диск G: Windows. Путь
 `../../../g/4GK/n8n_test/MOROSHKA.md` считается от `/mnt/c/Users/emedm.DESKTOP-3UKIGUT`

@@ -155,6 +155,19 @@
         }
         #timerFill.low { background: var(--danger); }
         .sent-note { margin-top: 8px; font-size: 14px; color: #64748b; min-height: 20px; }
+
+        /* Узкие экраны (телефон, WebView клиента): лидерборд поднимаем наверх,
+           над карточкой вопроса. На десктопе остаётся сетка в две колонки. */
+        @media (max-width: 768px) {
+            .container {
+                display: flex;
+                flex-direction: column;
+                gap: 16px;
+            }
+            .container > .card:nth-child(2) {
+                order: -1;
+            }
+        }
     </style>
 </head>
 <body>
@@ -507,6 +520,30 @@
                         setProgress(null, null);
                         questionDisplay.textContent = '🏁 Игра окончена! Итоговые очки ниже.';
                         renderLeaderboard(payload.leaderboard);
+                    }
+
+                    if (payload.type === 'ROOM_STOPPED') {
+                        // Ведущий остановил комнату (или сервер снял брошенную игру):
+                        // возвращаем клиента в лобби, чтобы он был готов к новому старту.
+                        if (correctAnswerTimer) {
+                            clearTimeout(correctAnswerTimer);
+                            correctAnswerTimer = null;
+                        }
+                        stopCountdown();
+                        pauseIndicator.style.display = 'none';
+                        resetAnswerUi();
+                        sendBtn.disabled = true;
+                        readySection.style.display = 'block';
+                        answerSection.style.display = 'none';
+                        cardTitle.innerText = 'Подключение к игре';
+                        questionDisplay.textContent = 'Ожидание старта игры…';
+                        setProgress(null, null);
+                        badge.className = 'badge success';
+                        badge.innerText = `Подключено: ${team}`;
+                        readyBtn.disabled = false;
+                        readyBtn.innerText = 'Я ГОТОВ';
+                        readyBtn.style.background = '';
+                        logLine(`⏹ ${payload.message || 'Игра остановлена'}`);
                     }
                 } catch (e) {
                     console.error('Error processing message:', e);

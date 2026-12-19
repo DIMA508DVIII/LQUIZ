@@ -1,13 +1,16 @@
-# LQUIZ — движок квиза + 213 вопросов BINGO TG
+# LQUIZ — движок квиза, Android-приложения и пакет BINGO TG
 
-Сервер командных викторин: длинный опрос вместо WebSocket, админ-панель, SQLite,
-импорт вопросов из пакетов. Здесь — работающий движок и готовый пакет вопросов ЧГК
-из разборов Telegram-канала BINGO.
+Сервер командных викторин: длинный опрос вместо WebSocket, админ-панель, комнаты
+с QR-подключением, выбор пакета, SQLite, импорт вопросов из пакетов. Плюс два
+Android-приложения: клиент команды и сервер-хост на телефоне. В репозитории —
+работающий движок и **только один пакет вопросов** — `questions/questions_BINGO_TG.json`
+(213 вопросов, 264 КБ, из разборов Telegram-канала CHGK «BINGO»).
 
 ```
 src/          движок (TypeScript, Fastify)
 scripts/      старт, смоук, бот, проверки
-questions/    пакет вопросов BINGO TG (213 вопросов, 264 КБ)
+questions/    только пакет BINGO TG (questions_BINGO_TG.json)
+android/      Android-приложения: app/ (клиент, WebView) и host/ (сервер на телефоне)
 docs/         архитектура, API, известные проблемы, бэклог
 ```
 
@@ -70,9 +73,41 @@ npm run check                     # полная проверка: трансп�
 `node dist/index.js PORT HOST TOTAL_QUESTIONS ROUND_TIME_MS COOLDOWN_TIME_MS POINTS
 ADMIN_TOKEN QUESTIONS_FILE GAME_ID …` — полный список в `docs/`.
 
+## Android-приложения (`android/`)
+
+- **`android/app`** — клиент команды: WebView вокруг `client.html` с сервера
+  (адрес сервера, комната, команда; «Открыть в браузере», «Вставить ссылку из
+  буфера»), `com.lquiz.mobile`, без ботов, APK ~29 КБ.
+- **`android/host`** — сервер LQUIZ на телефоне: встроенный Node.js 24.24
+  (Termux arm64), бандл `server.mjs` из этого же движка, `better-sqlite3` заменён
+  шимом на `node:sqlite`, в APK — БД, собранная из `questions/questions_BINGO_TG.json`,
+  и медиа играбельных вопросов (в BINGO TG их нет). На экране: порт, число вопросов,
+  **время раунда («Раунд, с»)**, комната, токен, QR/ссылка для игроков, список
+  комнат со стартом/остановкой, админка внутри приложения, лог. `com.lquiz.host`,
+  arm64-v8a, ~38 МБ.
+
+Сборка (нужны JDK 17+ с `jlink`, Android SDK, `patchelf`, `sqlite3`, `dpkg-deb`;
+один раз `npm ci --include=dev` в корне — esbuild и tsx для бандла/БД):
+
+```bash
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64   # путь к JDK
+export ANDROID_HOME=/opt/android-sdk
+bash android/host/build_runtime.sh                     # Node+бандл+БД BINGO TG → assets/jniLibs
+cd android && ./gradlew :app:assembleRelease :host:assembleRelease
+# → app/build/outputs/apk/release/app-release.apk (~29 КБ)
+# → host/build/outputs/apk/release/host-release.apk (~38 МБ)
+```
+
+Подробности (OnePlus/фон, Wi-Fi/hotspot, adb, ограничения) — в `android/README.md`.
+В публичной копии движок лежит в корне (`src/`, `questions/`), а не в `improved/`;
+`build_server.mjs` и `build_runtime.sh` поддерживают оба варианта и при отсутствии
+рабочей БД собирают её из `questions/` (только BINGO TG).
+
 ## Вопросы
 
-`questions/questions_BINGO_TG.json` — 213 вопросов:
+В публичной копии намеренно только один пакет: `questions/questions_BINGO_TG.json` —
+213 вопросов, все с ответами; после импорта в чистый банк — 213 играбельных;
+остальные пакеты в публичную версию не входят):
 
 | Поле | Что это |
 |---|---|
@@ -126,6 +161,7 @@ src/game.ts           раунды, ответы, очки
 src/db.ts             SQLite: схема, миграции
 src/question_bank.ts  банк вопросов и импорт пакетов
 src/bot_runner.ts     старт бота дочерним процессом
+android/              Android-приложения (app — клиент, host — сервер на телефоне)
 scripts/start.mjs     сборка + импорт колоды + сервер
 scripts/bot.mjs       бот-игрок (LLM по HTTP)
 scripts/check.sh      проверки

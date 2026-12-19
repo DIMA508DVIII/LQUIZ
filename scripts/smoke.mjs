@@ -20,7 +20,7 @@
 // ===================================================================
 
 import Database from 'better-sqlite3';
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 
@@ -30,7 +30,15 @@ const port = process.argv[2] || '3111';
 const gameId = process.argv[3] || 'GM1';
 const teamA = process.argv[4] || 'TeamA';
 const teamB = process.argv[5] || 'TeamB';
-const questionsFile = process.argv[6] || join(__dirname, '..', 'src', 'questions.json');
+// В публичной копии src/questions.json (пример KRUG_SET) не поставляется —
+// там единственный пакет questions/questions_BINGO_TG.json; ответы для банка
+// смоук всё равно берёт по тексту из question_bank, JSON нужен только как запасной.
+const defaultQuestionFiles = [
+  join(__dirname, '..', 'src', 'questions.json'),
+  join(__dirname, '..', 'questions', 'questions_BINGO_TG.json'),
+];
+const questionsFile =
+  process.argv[6] || defaultQuestionFiles.find((p) => existsSync(p)) || defaultQuestionFiles[0];
 
 const BASE = `http://127.0.0.1:${port}`;
 /** Опрос висит 3 с: событие приходит сразу, таймаут — только когда в комнате тихо. */

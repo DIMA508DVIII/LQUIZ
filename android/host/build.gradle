@@ -1,0 +1,40 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.lquiz.host'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.lquiz.host'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Для sideload: release тоже подписан debug-ключом (см. android/README.md).
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            // Node.js и его библиотеки лежат в lib/arm64-v8a и должны быть
+            // распакованы на диск: приложение запускает их как процесс.
+            useLegacyPackaging = true
+        }
+    }
+}

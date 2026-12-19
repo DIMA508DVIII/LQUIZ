@@ -86,6 +86,9 @@ export function registerPollRoutes(
 
     try {
       const result = await broker.poll(gameId, { since, timeoutMs, signal: controller.signal });
+      // Комната «жива», пока её кто-то опрашивает: от этого зависит, остановит
+      // ли её сборка мусора как брошенную (GameManager.reap / abandonMs).
+      gameManager.touch(gameId);
       if (result.aborted && !result.reset && result.events.length === 0) {
         // Клиент ушёл — отвечать некому, но запрос надо корректно завершить.
         return reply.code(204).send();
@@ -161,7 +164,26 @@ export function registerPollRoutes(
     }
     lastStartAt.set(guardKey, now);
 
-    gameManager.startGame(gameId);
-    return reply.send({ ok: true, state: gameManager.getStatus(gameId).state });
+    const rawPackage =
+      typeof body.package === 'string'
+        ? body.package
+        : typeof body.packageId === 'string'
+          ? body.packageId
+          : '';
+    const packageId = rawPackage.trim() || null;
+    const result = gameManager.startGame(gameId, { packageId });
+    if (!result.ok) {
+      return reply.code(409).send({
+        error: result.error || 'нет играбельных вопросов',
+        gameId,
+        packageId: result.packageId,
+      });
+    }
+    return reply.send({
+      ok: true,
+      state: gameManager.getStatus(gameId).state,
+      packageId: result.packageId,
+      questions: result.questions,
+    });
   });
 }

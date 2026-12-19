@@ -438,8 +438,9 @@ function mulberry32(seed: number): () => number {
 // Колода банка: сначала вопросы, которые ещё ни разу не играли, затем давно
 // игранные. Раньше бралось `ORDER BY question_key LIMIT n`, поэтому второй
 // турнир повторял первый один в один.
-export function loadBankDeck(limit: number, gameId = ''): BankDeck {
+export function loadBankDeck(limit: number, gameId = '', packageId = ''): BankDeck {
   const db = getInstance();
+  const pkg = packageId.trim();
 
   const rows = db
     .prepare(
@@ -452,17 +453,21 @@ export function loadBankDeck(limit: number, gameId = ''): BankDeck {
          FROM question_bank
         WHERE answer IS NOT NULL AND trim(answer) <> ''
           AND COALESCE(not_playable, 0) = 0
-          AND NOT (COALESCE(needs_media, 0) = 1 AND ifnull(trim(media_path), '') = '')`
+          AND NOT (COALESCE(needs_media, 0) = 1 AND ifnull(trim(media_path), '') = '')
+          AND (? = '' OR package_id = ?)`
     )
-    .all() as BankRow[];
+    .all(pkg, pkg) as BankRow[];
 
   // Файл картинки обязан существовать: иначе вопрос неиграбелен по факту.
   const playable = rows.filter((row) => !row.media_path || mediaFileExists(row.media_path));
   const skippedMissingMedia = rows.length - playable.length;
   const excluded = (
     db
-      .prepare('SELECT COUNT(*) AS cnt FROM question_bank WHERE COALESCE(not_playable, 0) = 1')
-      .get() as { cnt: number }
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM question_bank
+          WHERE COALESCE(not_playable, 0) = 1 AND (? = '' OR package_id = ?)`
+      )
+      .get(pkg, pkg) as { cnt: number }
   ).cnt;
 
   // Что уже играли — по счётчику в самом банке (play_count/last_played_at).
@@ -568,4 +573,35 @@ export function bankPackages(): Array<{ packageId: string; cnt: number }> {
         ORDER BY cnt DESC`
     )
     .all() as Array<{ packageId: string; cnt: number }>;
+}
+
+export interface BankPackageOption {
+  packageId: string;
+  /** сколько вопросов пакета реально попадут в колоду (те же условия, что у loadBankDeck) */
+  playable: number;
+  /** всего вопросов пакета в банке */
+  total: number;
+}
+
+/** Пакеты для выбора в админке: только те, где есть играбельные вопросы. */
+export function bankPackageOptions(): BankPackageOption[] {
+  const db = getInstance();
+  return db
+    .prepare(
+      `SELECT package_id AS packageId,
+              SUM(CASE WHEN playable = 1 THEN 1 ELSE 0 END) AS playable,
+              COUNT(*) AS total
+         FROM (
+           SELECT package_id,
+                  CASE WHEN answer IS NOT NULL AND trim(answer) <> ''
+                        AND COALESCE(not_playable, 0) = 0
+                        AND NOT (COALESCE(needs_media, 0) = 1 AND ifnull(trim(media_path), '') = '')
+                       THEN 1 ELSE 0 END AS playable
+             FROM question_bank
+         )
+        GROUP BY package_id
+       HAVING playable > 0
+        ORDER BY playable DESC, packageId`
+    )
+    .all() as BankPackageOption[];
 }

@@ -1,0 +1,12 @@
+.gradle/
+build/
+app/build/
+local.properties
+*.keystore
+*.jks
+*.apk
+
+# host runtime (генерируется build_runtime.sh)
+host/.cache/
+host/src/main/jniLibs/
+host/src/main/assets/

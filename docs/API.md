@@ -73,9 +73,12 @@ No auth required. Returns:
   "gameId": "GM1",
   "state": "IDLE",
   "questions": 36,
-  "archived": 78
+  "archived": 78,
+  "rooms": 0
 }
 ```
+
+`rooms` — число комнат в памяти (лобби/активные игры); в состоянии покоя 0.
 
 ---
 
@@ -93,25 +96,102 @@ Returns HTML dashboard page showing:
 - Live answer submissions with checkboxes (toggle-correct)
 - Live leaderboard table
 - Ready team list
+- Room picker + rooms table (state, question, pollers, ready teams) with stop buttons
+- Join link + QR code for players (`/qr.png?data=<url-encoded link>`)
 
 ---
 
 ### Start Game
 
 ```
-POST /admin/start-game?admin_token=YOUR_TOKEN
+POST /admin/start-game?admin_token=YOUR_TOKEN&gameId=ROOM&package=PACKAGE_ID
 ```
 
 Auth: **Required**
 
-Triggers game start: calls `gameManager.startGame(gameId)`, which begins the round cycle and broadcasts the first `NEW_QUESTION`. Returns:
+Triggers game start in the room from `gameId` (query or body; defaults to `GAME_ID`). `package`/`packageId` (query или body) — необязательный выбор пакета банка: колода собирается только из вопросов этого пакета (`question_bank.package_id`). Без него — все играбельные вопросы банка. В режиме `QUESTIONS_FILE` выбор пакета не применяется (вернётся 400). Несуществующий/пустой пакет → `409 {error}` без запуска игры. Вызов `POST /start` также принимает `package`/`packageId` в теле.
+
+Calls `gameManager.startGame(gameId, {packageId})`, which begins the round cycle and broadcasts the first `NEW_QUESTION`. Returns:
 
 ```json
 {
   "message": "Game started",
-  "gameId": "GM1"
+  "gameId": "GM1",
+  "packageId": "BINGO_TG",
+  "questions": 36
 }
 ```
+
+`packageId` — `null`, если выбран «Все пакеты».
+
+---
+
+### List Rooms
+
+```
+GET /admin/rooms?admin_token=YOUR_TOKEN
+```
+
+Auth: **Required**
+
+Returns rooms currently kept in memory (active games, lobbies with ready teams). Сортировка: активные сверху, затем по последней активности.
+
+```json
+{
+  "defaultGameId": "GM1",
+  "rooms": [
+    {
+      "gameId": "GM1",
+      "state": "QUESTION",
+      "questionIndex": 3,
+      "totalQuestions": 36,
+      "readyTeams": ["Team1"],
+      "pollers": true,
+      "startedAt": 1797697505601,
+      "packageId": null,
+      "lastActivityAt": 1797697734939
+    }
+  ]
+}
+```
+
+`pollers` — есть ли в комнате висящий `/poll` или опрос был за последние `POLL_GRACE_MS` (30 с).
+
+---
+
+### Stop Room
+
+```
+POST /admin/stop-room?admin_token=YOUR_TOKEN
+```
+
+Auth: **Required**
+
+Body (или query `gameId`):
+
+```json
+{ "gameId": "GM1" }
+```
+
+Снимает таймеры, очищает комнату и удаляет её из памяти; всем клиентам комнаты уходит событие `ROOM_STOPPED` (клиент возвращается в лобби), статус комнаты становится `IDLE`. Комнату можно снова запустить через `/start` или `/admin/start-game`.
+
+```json
+{ "ok": true, "gameId": "GM1" }
+```
+
+`404` — комнаты в памяти нет; `401` — нет/неверный токен.
+
+**Автоостановка брошенных комнат:** активная комната, которую никто не опрашивает дольше `ROOM_ABANDON_MS` (по умолчанию 5 минут, `GameManager.reap`), останавливается автоматически с тем же событием `ROOM_STOPPED` — «забытая» партия не крутит вопросы до конца колоды. `/poll` обновляет время последней активности комнаты.
+
+---
+
+### QR Code
+
+```
+GET /qr.png?data=<url-encoded http(s) URL>
+```
+
+Без токена (rate limit панели 60/мин). Возвращает PNG 360×360 с QR-кодом ссылки (до 512 символов, только `http://`/`https://`; иначе `400`). Используется дашбордом и экраном хоста для ссылки `http://<IP>:<PORT>/?gameId=<ROOM>`: игрок наводит камеру — клиент открывается в браузере и спрашивает название команды.
 
 ---
 
@@ -525,6 +605,15 @@ async function submitAnswer(answer, questionId) {
 ---
 
 ## Changelog
+
+### 2026-12-19 — комнаты, остановка, QR
+
+- `GET /admin/rooms` — список комнат в памяти (state, вопрос, pollers, readyTeams, packageId выбранного пакета); `POST /admin/stop-room` — остановить/сбросить комнату с событием `ROOM_STOPPED` (клиент возвращается в лобби, готов снова нажать «Я ГОТОВ»); `/start` и `/admin/start-game` принимают `gameId` в query или body.
+- Выбор пакета в админке: `GET /dashboard` — select «Пакет» (пакеты банка с числом играбельных вопросов, «Все пакеты (421)»), выбор уходит в `/admin/start-game?...&package=…`; колода собирается только из выбранного пакета (`loadBankDeck(limit, gameId, packageId)`, `bankPackageOptions()`), комната помнит `packageId`; пустой/неизвестный пакет → 409.
+- Брошенные активные комнаты (нет `/poll` дольше `ROOM_ABANDON_MS`, по умолчанию 5 мин) останавливаются сборкой мусора с тем же `ROOM_STOPPED`; `/poll` отмечает активность (`GameManager.touch`).
+- `GET /qr.png?data=…` — PNG QR-код ссылки игрока; дашборд показывает таблицу комнат, поле комнаты, QR и ссылку для подключения.
+- `GET /status` дополнен полем `rooms` (число комнат в памяти).
+- Мобильный клиент: лидерборд над вопросом на ширине ≤768px; в Android-приложении — кнопка «Вставить ссылку из буфера» (разбирает `http://host:port/?gameId=…&team=…`).
 
 ### 2026-12-14 — нормализация ответов (схема v6)
 

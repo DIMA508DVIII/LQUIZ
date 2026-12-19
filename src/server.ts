@@ -31,6 +31,9 @@ const fastify: FastifyInstance = Fastify({ logger: true });
 // Переопределяется переменными окружения — удобно для тестов и для
 // маленьких ВМ, где памяти мало.
 const ROOM_IDLE_MS = Number(process.env.ROOM_IDLE_MS ?? 10 * 60_000);
+// Активную игру без единого опрашивающего клиента останавливаем через 5 минут:
+// иначе «забытая» тестовая комната продолжает крутить вопросы до конца колоды.
+const ROOM_ABANDON_MS = Number(process.env.ROOM_ABANDON_MS ?? 5 * 60_000);
 const ROOM_GC_INTERVAL_MS = Number(process.env.ROOM_GC_INTERVAL_MS ?? 60_000);
 
 // -----------------------------------------------------------------
@@ -120,16 +123,19 @@ function seedQuestionsFromJSON(gameId: string, filePath: string, limit: number):
 //  Загрузка вопросов из банка (когда JSON для старта не передан)
 // -----------------------------------------------------------------
 
-function seedQuestionsFromBank(gameId: string, limit: number): SeededDeck {
-  const deck = loadBankDeck(limit, gameId);
+function seedQuestionsFromBank(gameId: string, limit: number, packageId = ''): SeededDeck {
+  const pkg = packageId.trim();
+  const deck = loadBankDeck(limit, gameId, pkg);
 
   if (deck.questions.length === 0) {
     console.warn(
-      '⚠️  [BANK] В банке нет вопросов с заполненным ответом. ' +
-        'Импортируйте их: npm run import-bank'
+      pkg
+        ? `⚠️  [BANK] В пакете ${pkg} нет играбельных вопросов с заполненным ответом.`
+        : '⚠️  [BANK] В банке нет вопросов с заполненным ответом. ' +
+            'Импортируйте их: npm run import-bank'
     );
     db.saveQuestions(gameId, [], 'BANK');
-    return { count: 0, packageId: 'BANK', label: 'банк пуст' };
+    return { count: 0, packageId: 'BANK', label: pkg ? `пакет ${pkg} пуст` : 'банк пуст' };
   }
 
   const questions: RawQuestion[] = deck.questions.map((q, index) => ({
@@ -171,7 +177,7 @@ function seedQuestionsFromBank(gameId: string, limit: number): SeededDeck {
   // Из каких пакетов собрана колода — видно в логе и в строке подключения.
   const packages = [...new Set(deck.questions.map((q) => q.packageId))].sort();
   const label =
-    `банк: ${questions.length} из ${deck.available} играбельных ` +
+    `банк${pkg ? ` [пакет ${pkg}]` : ''}: ${questions.length} из ${deck.available} играбельных ` +
     `(свежих ${deck.fresh}), пакетов ${packages.length} (${packages.join(', ')})`;
 
   if (deck.excluded > 0 || deck.skippedMissingMedia > 0) {
@@ -194,7 +200,7 @@ function seedQuestionsFromBank(gameId: string, limit: number): SeededDeck {
   );
   if (questions.length < limit) {
     console.warn(
-      `⚠️  [BANK] В банке только ${deck.available} вопросов с ответом, а TOTAL_QUESTIONS=${limit}`
+      `⚠️  [BANK] ${pkg ? `В пакете ${pkg}` : 'В банке'} только ${deck.available} вопросов с ответом, а TOTAL_QUESTIONS=${limit}`
     );
   }
 
@@ -257,10 +263,13 @@ export async function bootstrap(config: GameConfig): Promise<void> {
   // Колода подаётся на каждый старт игры (prepareDeck): повторный турнир в той
   // же комнате получает следующую порцию неигранных вопросов, а комната с
   // другим gameId — свою колоду. Раньше вопросы сиделись один раз при запуске.
-  const prepareDeck = (gameId: string): SeededDeck =>
+  const prepareDeck = (
+    gameId: string,
+    options?: { packageId?: string | null }
+  ): SeededDeck =>
     config.QUESTIONS_FILE
       ? seedQuestionsFromJSON(gameId, config.QUESTIONS_FILE, config.TOTAL_QUESTIONS)
-      : seedQuestionsFromBank(gameId, config.TOTAL_QUESTIONS);
+      : seedQuestionsFromBank(gameId, config.TOTAL_QUESTIONS, options?.packageId ?? '');
 
   const gameManager = new GameManager(
     (gameId, message) => {
@@ -269,6 +278,7 @@ export async function bootstrap(config: GameConfig): Promise<void> {
     config,
     {
       idleMs: ROOM_IDLE_MS,
+      abandonMs: ROOM_ABANDON_MS,
       hasSockets: (gameId) => pollBroker.hasPollers(gameId),
     },
     prepareDeck

@@ -64,6 +64,9 @@ if npx tsx scripts/test_late_answer.mjs; then :; else bad "опоздавший 
 step "колода на старт игры"
 if npx tsx scripts/test_deck_rotation.mjs; then :; else bad "колода не пересобирается на старт игры"; fi
 
+step "комнаты и QR"
+if npx tsx scripts/test_rooms.mjs; then :; else bad "комнаты: список/остановка/автозакрытие/QR"; fi
+
 # Бот как параметр сервера (BOT=1) перед стартом зовёт `bot.mjs --check`.
 # Проверяем оба исхода без модели: есть/нет — код выхода 0/3.
 step "бот: проверка модели (--check)"

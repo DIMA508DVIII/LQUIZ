@@ -24,6 +24,8 @@ type TimerKey = 'questionTimer' | 'endingTimer' | 'cooldownTimer' | 'pauseTimer'
 export interface RoomReaperPolicy {
   /** Через сколько мс после последней активности комнату можно выбросить */
   idleMs: number;
+  /** Через сколько мс без игроков активную игру останавливаем (по умолчанию = idleMs) */
+  abandonMs?: number;
   hasSockets: (gameId: string) => boolean;
 }
 
@@ -33,7 +35,22 @@ export interface RoomReaperPolicy {
  * а комната с другим gameId стартовала пустой. Теперь сервер подаёт эту функцию
  * и она срабатывает на каждый старт игры — для любой комнаты.
  */
-export type PrepareDeckFn = (gameId: string) => { count: number; label?: string };
+export type PrepareDeckFn = (
+  gameId: string,
+  options?: PrepareDeckOptions
+) => { count: number; label?: string };
+
+/** Выбор колоды: пусто — все играбельные вопросы банка. */
+export interface PrepareDeckOptions {
+  packageId?: string | null;
+}
+
+export interface StartGameResult {
+  ok: boolean;
+  questions: number;
+  packageId: string | null;
+  error?: string;
+}
 
 interface Room {
   state: GameState;
@@ -47,6 +64,10 @@ interface Room {
   pauseTimer: NodeJS.Timeout | null;
   /** последнее событие в комнате — по нему работает сборка мусора */
   lastActivityAt: number;
+  /** когда стартовала текущая партия (null — игра не запускалась) */
+  startedAt: number | null;
+  /** выбранный пакет для колоды (null — все пакеты банка) */
+  packageId: string | null;
   /** момент конца текущего вопроса (ms) — из него считается остаток раунда */
   questionDeadline: number | null;
 }
@@ -62,6 +83,8 @@ function emptyRoom(): Room {
     cooldownTimer: null,
     pauseTimer: null,
     lastActivityAt: Date.now(),
+    startedAt: null,
+    packageId: null,
     questionDeadline: null,
   };
 }
@@ -83,6 +106,19 @@ export interface GameStatus {
   totalQuestions: number;
   leaderboard: LeaderboardEntry[];
   readyTeams: string[];
+}
+
+/** Строка списка комнат для админки и экрана хоста. */
+export interface RoomSummary {
+  gameId: string;
+  state: GameState;
+  questionIndex: number | null;
+  totalQuestions: number;
+  readyTeams: string[];
+  pollers: boolean;
+  startedAt: number | null;
+  packageId: string | null;
+  lastActivityAt: number;
 }
 
 // Короткая цитата для лога: длинные тексты не нужны в журнале.
@@ -176,8 +212,10 @@ export class GameManager {
     };
   }
 
-  startGame(gameId: string): void {
+  startGame(gameId: string, options: PrepareDeckOptions = {}): StartGameResult {
     const room = this.getRoom(gameId);
+    const packageId = options.packageId?.trim() || null;
+    room.packageId = packageId;
     this.clearTimers(room);
 
     // Колода собирается на каждый старт: повторная игра в той же комнате
@@ -185,7 +223,7 @@ export class GameManager {
     // gameId — свою колоду, а не пустую таблицу.
     if (this.prepareDeck) {
       try {
-        const prepared = this.prepareDeck(gameId);
+        const prepared = this.prepareDeck(gameId, { packageId });
         if (prepared?.label) {
           console.log(`[GAME] ${gameId}: колода собрана — ${prepared.label}`);
         }
@@ -195,28 +233,42 @@ export class GameManager {
         room.questions = [];
         room.currentIndex = -1;
         this.broadcast(gameId, { type: 'GAME_OVER', leaderboard: [], finalScore: 0 });
-        return;
+        return {
+          ok: false,
+          questions: 0,
+          packageId,
+          error: `не удалось собрать колоду: ${(err as Error).message}`,
+        };
       }
     }
 
     room.questions = getQuestions(gameId).slice(0, this.config.TOTAL_QUESTIONS);
     room.currentIndex = -1;
     room.ready = new Set<string>();
+    room.startedAt = Date.now();
 
     if (room.questions.length === 0) {
       room.state = 'GAME_OVER';
-      console.log(`[GAME] ${gameId}: старт отклонён — в банке нет вопросов с заполненным ответом`);
+      const where = packageId ? `в пакете ${packageId}` : 'в банке';
+      console.log(`[GAME] ${gameId}: старт отклонён — ${where} нет вопросов с заполненным ответом`);
       this.broadcast(gameId, { type: 'GAME_OVER', leaderboard: [], finalScore: 0 });
-      return;
+      return {
+        ok: false,
+        questions: 0,
+        packageId,
+        error: `${where} нет играбельных вопросов с заполненным ответом`,
+      };
     }
 
     room.state = 'QUESTION';
     this.leaderboard(gameId); // обнуляем/пересчитываем очки перед стартом
     console.log(
-      `[GAME] ${gameId}: старт — вопросов ${room.questions.length}, раунд ${Math.round(this.config.ROUND_TIME_MS / 1000)} с, ` +
+      `[GAME] ${gameId}: старт — вопросов ${room.questions.length}` +
+        `${packageId ? `, пакет ${packageId}` : ''}, раунд ${Math.round(this.config.ROUND_TIME_MS / 1000)} с, ` +
         `очков за верный ${this.config.POINTS_PER_CORRECT}`
     );
     this.nextQuestion(gameId, room);
+    return { ok: true, questions: room.questions.length, packageId };
   }
 
   handleReady(gameId: string, teamId: string): void {
@@ -271,6 +323,64 @@ export class GameManager {
     console.log(`[GAME] ${gameId}: игра остановлена (было вопросов ${room.questions.length})`);
   }
 
+  /** Отметить активность комнаты (например, очередной /poll) без её создания. */
+  touch(gameId: string): void {
+    const room = this.rooms.get(gameId);
+    if (room) room.lastActivityAt = Date.now();
+  }
+
+  /** Список комнат в памяти — для админки и экрана хоста. */
+  listRooms(): RoomSummary[] {
+    const isActive = (state: GameState) =>
+      state === 'QUESTION' || state === 'ENDING' || state === 'PAUSED';
+    return Array.from(this.rooms.entries())
+      .map(([gameId, room]) => ({
+        gameId,
+        state: room.state,
+        questionIndex: room.currentIndex >= 0 ? room.currentIndex + 1 : null,
+        totalQuestions: room.questions.length,
+        readyTeams: Array.from(room.ready),
+        pollers: this.reaper ? this.reaper.hasSockets(gameId) : false,
+        startedAt: room.startedAt,
+        packageId: room.packageId,
+        lastActivityAt: room.lastActivityAt,
+      }))
+      .sort((a, b) => {
+        const diff = Number(isActive(b.state)) - Number(isActive(a.state));
+        if (diff !== 0) return diff;
+        if (b.lastActivityAt !== a.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;
+        return a.gameId.localeCompare(b.gameId);
+      });
+  }
+
+  /**
+   * Полностью остановить и убрать комнату из памяти: таймеры снимаются,
+   * клиенты получают ROOM_STOPPED и возвращаются в лобби. Возвращает false,
+   * если комнаты не было.
+   */
+  stopRoom(gameId: string, reason = 'остановлена ведущим'): boolean {
+    const room = this.rooms.get(gameId);
+    if (!room) return false;
+
+    this.clearTimers(room);
+    room.state = 'IDLE';
+    room.questions = [];
+    room.currentIndex = -1;
+    room.ready = new Set<string>();
+    room.questionDeadline = null;
+    room.startedAt = null;
+    room.packageId = null;
+    this.rooms.delete(gameId);
+
+    console.log(`[ROOM] ${gameId}: остановлена — ${reason}`);
+    this.broadcast(gameId, {
+      type: 'ROOM_STOPPED',
+      gameId,
+      message: `Игра остановлена (${reason})`,
+    });
+    return true;
+  }
+
   // ---------------------------------------------------------------
   //  Сборка мусора: комнаты не должны жить дольше, чем игра
   // ---------------------------------------------------------------
@@ -284,6 +394,7 @@ export class GameManager {
     if (!policy) return 0;
 
     const now = Date.now();
+    const abandonMs = policy.abandonMs ?? policy.idleMs;
     let dropped = 0;
 
     for (const [gameId, room] of this.rooms) {
@@ -294,10 +405,25 @@ export class GameManager {
       const active = room.state === 'QUESTION' || room.state === 'ENDING' || room.state === 'PAUSED';
       const idleFor = now - room.lastActivityAt;
 
-      // Осиротевшую игру (все отключились) держим TTL: вдруг вернутся,
-      // а таймеры доиграют раунд сами.
-      if (active && idleFor < policy.idleMs) continue;
+      if (active) {
+        // Осиротевшая игра: все разошлись и дольше abandonMs никто не опрашивал —
+        // останавливаем, а не держим таймеры до конца колоды.
+        if (idleFor < abandonMs) continue;
+        this.clearTimers(room);
+        this.rooms.delete(gameId);
+        dropped += 1;
+        this.broadcast(gameId, {
+          type: 'ROOM_STOPPED',
+          gameId,
+          message: 'Игра остановлена: игроки отключились',
+        });
+        console.log(
+          `[GC] комната ${gameId} остановлена: нет игроков ${Math.round(idleFor / 1000)} с (state=${room.state})`
+        );
+        continue;
+      }
 
+      // Пустая/отработавшая комната без игроков: выгружаем сразу.
       this.clearTimers(room);
       this.rooms.delete(gameId);
       dropped += 1;

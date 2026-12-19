@@ -4,11 +4,14 @@
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { GameConfig, ArchiveQuestion, ArchivedSession } from './types.js';
-import type { GameManager } from './game.js';
+import type { GameManager, RoomSummary } from './game.js';
 import * as db from './db.js';
+import { bankPackageOptions } from './question_bank.js';
 import { mediaUrlFor } from './media_url.js';
 import { HINT_ECHO_LABELS, normalizeForMatch } from './hint_echo.js';
 import { timingSafeEqual } from 'node:crypto';
+import { networkInterfaces } from 'node:os';
+import QRCode from 'qrcode';
 import { RateLimiter, rateLimitKey } from './rate_limit.js';
 import * as dbAnswers from './db_answers.js';
 
@@ -27,6 +30,23 @@ function escapeHtml(value: unknown): string {
 function parsePositiveInt(value: unknown, fallback: number): number {
   const parsed = parseInt(String(value ?? ''), 10);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+/** Первый LAN-адрес машины (для ссылки/QR, которую сканируют телефоны игроков). */
+function lanIPv4(): string | null {
+  const candidates: string[] = [];
+  try {
+    for (const list of Object.values(networkInterfaces())) {
+      for (const item of list ?? []) {
+        if (item.family !== 'IPv4' || item.internal) continue;
+        const ip = item.address;
+        if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)) candidates.push(ip);
+      }
+    }
+  } catch {
+    // нет сетевых интерфейсов — вернём null
+  }
+  return candidates[0] ?? null;
 }
 
 export function registerAdminRoutes(
@@ -102,15 +122,76 @@ export function registerAdminRoutes(
       state: gameManager.getStatus(config.GAME_ID).state,
       questions: db.countQuestions(config.GAME_ID),
       archived: db.countArchivedQuestions(),
+      rooms: gameManager.listRooms().length,
     });
   });
 
+  // --- QR-код PNG для ссылки подключения (только http/https, до 512 символов) ---
+  fastify.get(
+    '/qr.png',
+    { preHandler: [guard(panelLimiter, 'panel')], logLevel: 'warn' },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const data = String(((request.query ?? {}) as Record<string, unknown>).data ?? '').trim();
+      if (!data || data.length > 512 || !/^https?:\/\//i.test(data)) {
+        return reply.code(400).send({ error: 'data must be an http(s) URL up to 512 chars' });
+      }
+      try {
+        const png = await QRCode.toBuffer(data, {
+          type: 'png',
+          width: 360,
+          margin: 1,
+          errorCorrectionLevel: 'M',
+        });
+        return reply
+          .type('image/png')
+          .header('cache-control', 'public, max-age=3600')
+          .send(png);
+      } catch (err) {
+        request.log.warn({ err }, '[QR] не удалось сгенерировать QR');
+        return reply.code(500).send({ error: 'qr generation failed' });
+      }
+    }
+  );
+
+  // --- Список комнат в памяти (админка и экран хоста) ---
+  fastify.get(
+    '/admin/rooms',
+    { preHandler: [guard(panelLimiter, 'panel'), requireAdmin], logLevel: 'warn' },
+    (_request, reply) => {
+      return reply.send({
+        defaultGameId: config.GAME_ID,
+        rooms: gameManager.listRooms(),
+      });
+    }
+  );
+
+  // --- Остановить/сбросить комнату: таймеры снимаются, клиенты получают ROOM_STOPPED ---
+  fastify.post(
+    '/admin/stop-room',
+    { preHandler: [guard(writeLimiter, 'write'), requireAdmin] },
+    (request, reply) => {
+      const query = (request.query ?? {}) as Record<string, string | undefined>;
+      const body = (request.body ?? {}) as { gameId?: string };
+      const gameId = String(body.gameId ?? query.gameId ?? '').trim();
+      if (!gameId) return reply.code(400).send({ ok: false, error: 'gameId is required' });
+      const stopped = gameManager.stopRoom(gameId);
+      if (!stopped) return reply.code(404).send({ ok: false, error: 'room not found' });
+      return reply.send({ ok: true, gameId });
+    }
+  );
+
   // --- Аудит-панель: /dashboard и /admin/answers ---
   const panelHandler = (request: FastifyRequest, reply: FastifyReply) => {
-    const gameId = ((request.query as Record<string, string | undefined>)?.gameId) || config.GAME_ID;
+    const query = (request.query ?? {}) as Record<string, string | undefined>;
+    const gameId = query.gameId || config.GAME_ID;
     const status = gameManager.getStatus(gameId);
     const answers = dbAnswers.getMatchAnswers(gameId);
     const leaderboard = dbAnswers.getLeaderboard(gameId);
+    const packages = config.QUESTIONS_FILE ? [] : bankPackageOptions();
+    const requestedPackage = String(query.package ?? query.packageId ?? '').trim();
+    const selectedPackage = packages.some((p) => p.packageId === requestedPackage)
+      ? requestedPackage
+      : '';
 
     return reply
       .type('text/html; charset=utf-8')
@@ -126,6 +207,10 @@ export function registerAdminRoutes(
           leaderboard,
           readyTeams: gameManager.getReadyTeams(gameId),
           archived: db.countArchivedQuestions(),
+          rooms: gameManager.listRooms(),
+          packages,
+          selectedPackage,
+          joinUrl: `http://${lanIPv4() ?? '127.0.0.1'}:${config.PORT}/?gameId=${encodeURIComponent(gameId)}`,
         })
       );
   };
@@ -148,9 +233,40 @@ export function registerAdminRoutes(
     '/admin/start-game',
     { preHandler: [guard(writeLimiter, 'write'), requireAdmin] },
     (request, reply) => {
-    const gameId = ((request.query as Record<string, string | undefined>)?.gameId) || config.GAME_ID;
-      gameManager.startGame(gameId);
-      return reply.send({ message: 'Game started', gameId });
+      const query = (request.query ?? {}) as Record<string, string | undefined>;
+      const body = (request.body ?? {}) as { gameId?: string; package?: string; packageId?: string };
+      const gameId = String(body.gameId ?? query.gameId ?? '').trim() || config.GAME_ID;
+      const rawPackage = String(
+        body.package ?? body.packageId ?? query.package ?? query.packageId ?? ''
+      ).trim();
+      const packageId = rawPackage || null;
+      if (packageId) {
+        if (config.QUESTIONS_FILE) {
+          return reply
+            .code(400)
+            .send({ error: 'выбор пакета доступен только в режиме банка (QUESTIONS_FILE задан)' });
+        }
+        const available = bankPackageOptions().some((p) => p.packageId === packageId);
+        if (!available) {
+          return reply
+            .code(409)
+            .send({ error: `в пакете ${packageId} нет играбельных вопросов`, packageId });
+        }
+      }
+      const result = gameManager.startGame(gameId, { packageId });
+      if (!result.ok) {
+        return reply.code(409).send({
+          error: result.error || 'нет играбельных вопросов',
+          gameId,
+          packageId: result.packageId,
+        });
+      }
+      return reply.send({
+        message: 'Game started',
+        gameId,
+        packageId: result.packageId,
+        questions: result.questions,
+      });
     }
   );
 
@@ -307,6 +423,10 @@ interface PanelData {
   leaderboard: Array<{ team_id: string; score: number }>;
   readyTeams: string[];
   archived: number;
+  rooms: RoomSummary[];
+  packages: Array<{ packageId: string; playable: number; total: number }>;
+  selectedPackage: string;
+  joinUrl: string;
 }
 
 function renderAuditPanel(data: PanelData): string {
@@ -340,6 +460,50 @@ function renderAuditPanel(data: PanelData): string {
     ? data.readyTeams.map((t) => `<li>${escapeHtml(t)}</li>`).join('')
     : '<li style="color:#94a3b8;">Никто</li>';
 
+  const roomsHtml = data.rooms.length
+    ? `<table><thead><tr><th>Комната</th><th>Пакет</th><th>Состояние</th><th>Вопрос</th><th>Игроки</th><th>Готовы</th><th></th></tr></thead><tbody>${data.rooms
+        .map((r) => {
+          const progress =
+            r.questionIndex !== null
+              ? `${r.questionIndex} / ${r.totalQuestions}`
+              : r.totalQuestions > 0
+                ? `— / ${r.totalQuestions}`
+                : '—';
+          const stopBtn =
+            r.state !== 'IDLE' || r.totalQuestions > 0
+              ? `<button class="danger" data-room="${escapeHtml(r.gameId)}" onclick="stopRoom(this.dataset.room)">⏹ Остановить</button>`
+              : '';
+          return `<tr>
+      <td><b>${escapeHtml(r.gameId)}</b></td>
+      <td>${escapeHtml(r.packageId || 'все')}</td>
+      <td><span class="state">${escapeHtml(r.state)}</span></td>
+      <td>${progress}</td>
+      <td>${r.pollers ? '🟢 опрашивают' : '⚪ нет'}</td>
+      <td>${escapeHtml(r.readyTeams.join(', ') || '—')}</td>
+      <td style="white-space:nowrap;"><a class="mini" href="/dashboard?admin_token=${encodeURIComponent(
+        data.adminToken
+      )}&gameId=${encodeURIComponent(r.gameId)}${
+        data.selectedPackage ? `&package=${encodeURIComponent(data.selectedPackage)}` : ''
+      }">показать</a> ${stopBtn}</td>
+    </tr>`;
+        })
+        .join('')}</tbody></table>`
+    : '<p class="muted">Активных комнат нет.</p>';
+
+  const qrSrc = `/qr.png?data=${encodeURIComponent(data.joinUrl)}`;
+
+  const totalPlayable = data.packages.reduce((sum, p) => sum + p.playable, 0);
+  const packageOptionsHtml = data.packages.length
+    ? `<option value="">Все пакеты (${totalPlayable})</option>${data.packages
+        .map(
+          (p) =>
+            `<option value="${escapeHtml(p.packageId)}"${
+              p.packageId === data.selectedPackage ? ' selected' : ''
+            }>${escapeHtml(p.packageId)} — ${p.playable} играбельных</option>`
+        )
+        .join('')}`
+    : '<option value="">режим JSON (пакет из файла)</option>';
+
   return `<!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -356,6 +520,13 @@ function renderAuditPanel(data: PanelData): string {
   .muted { color:#64748b; font-size: 13px; }
   .row { display:flex; gap:24px; flex-wrap:wrap; }
   .row > div { flex:1; min-width:280px; }
+  button.danger { background:#dc2626; padding:6px 10px; font-size:13px; }
+  button.danger:hover { background:#b91c1c; }
+  button.secondary { background:#475569; }
+  button.secondary:hover { background:#334155; }
+  a.mini { font-size:13px; margin-right:6px; white-space:nowrap; }
+  .qr { display:block; margin:10px 0; border:1px solid #e2e8f0; border-radius:8px; background:#fff; }
+  code.url { display:inline-block; background:#f1f5f9; padding:6px 8px; border-radius:6px; word-break:break-all; }
 </style>
 </head>
 <body>
@@ -370,7 +541,43 @@ function renderAuditPanel(data: PanelData): string {
         data.adminToken
       )}">банк вопросов</a></span>
     </div>
-    <button onclick="startGame()">▶️ Начать игру</button>
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:flex-end;">
+      <label class="muted" for="packageSelect">Пакет:</label>
+      <select id="packageSelect"${data.packages.length ? '' : ' disabled'} style="padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; max-width:260px;">
+        ${packageOptionsHtml}
+      </select>
+      <label class="muted" for="roomInput">Комната:</label>
+      <input id="roomInput" value="${escapeHtml(data.gameId)}" style="padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; width:120px;">
+      <button onclick="startGame()">▶️ Начать игру</button>
+      <button class="secondary" onclick="viewRoom()">👁 Показать</button>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>🎛 Комнаты в памяти</h2>
+  ${roomsHtml}
+  <p class="muted">«Остановить» снимает таймеры и возвращает клиентов в лобби (событие ROOM_STOPPED). Брошенные игры без игроков сервер останавливает сам.</p>
+</div>
+
+<div class="card">
+  <h2>📱 Подключение игроков</h2>
+  <div class="row">
+    <div>
+      <p class="muted">Ссылка для входа (откройте камерой или вставьте в браузер — имя команды спросят при входе):</p>
+      <p><code class="url">${escapeHtml(data.joinUrl)}</code></p>
+      <img class="qr" src="${qrSrc}" alt="QR-код для подключения" width="220" height="220">
+    </div>
+    <div>
+      <p class="muted">Как подключиться:</p>
+      <ul style="margin:0; padding-left:20px; font-size:14px;">
+        <li>Наведите камеру телефона на QR — откроется клиент в браузере.</li>
+        <li>В приложении LQUIZ введите адрес сервера и комнату <b>${escapeHtml(
+          data.gameId
+        )}</b>, либо скопируйте ссылку и нажмите в приложении «Вставить ссылку из буфера».</li>
+        <li>Комната в клиенте должна совпадать с комнатой, где нажали «Начать игру».</li>
+      </ul>
+    </div>
   </div>
 </div>
 
@@ -404,10 +611,50 @@ const ADMIN_TOKEN = ${JSON.stringify(data.adminToken)};
 let busy = false;
 
 function startGame() {
+  const input = document.getElementById('roomInput');
+  const room = ((input && input.value) || '').trim();
+  if (!room) { alert('Укажите комнату (gameId)'); if (input) input.focus(); return; }
+  const pkgSelect = document.getElementById('packageSelect');
+  const pkg = pkgSelect ? pkgSelect.value : '';
   busy = true;
-  fetch('/admin/start-game?admin_token=' + encodeURIComponent(ADMIN_TOKEN), { method: 'POST' })
+  let url = '/admin/start-game?admin_token=' + encodeURIComponent(ADMIN_TOKEN) + '&gameId=' + encodeURIComponent(room);
+  if (pkg) url += '&package=' + encodeURIComponent(pkg);
+  fetch(url, { method: 'POST' })
     .then(res => res.json())
-    .then(data => { busy = false; alert(data.message || data.error); location.reload(); })
+    .then(data => {
+      busy = false;
+      if (data.error) { alert('Ошибка: ' + data.error); return; }
+      let next = '/dashboard?admin_token=' + encodeURIComponent(ADMIN_TOKEN) + '&gameId=' + encodeURIComponent(room);
+      if (pkg) next += '&package=' + encodeURIComponent(pkg);
+      location.href = next;
+    })
+    .catch(() => { busy = false; alert('Ошибка сети'); });
+}
+
+function viewRoom() {
+  const input = document.getElementById('roomInput');
+  const room = ((input && input.value) || '').trim() || ${JSON.stringify(data.gameId)};
+  const pkgSelect = document.getElementById('packageSelect');
+  const pkg = pkgSelect ? pkgSelect.value : '';
+  let next = '/dashboard?admin_token=' + encodeURIComponent(ADMIN_TOKEN) + '&gameId=' + encodeURIComponent(room);
+  if (pkg) next += '&package=' + encodeURIComponent(pkg);
+  location.href = next;
+}
+
+function stopRoom(room) {
+  if (!confirm('Остановить комнату ' + room + '? Клиенты вернутся в лобби.')) return;
+  busy = true;
+  fetch('/admin/stop-room?admin_token=' + encodeURIComponent(ADMIN_TOKEN), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ gameId: room })
+  })
+    .then(res => res.json())
+    .then(data => {
+      busy = false;
+      if (!data.ok) { alert('Ошибка: ' + (data.error || 'unknown')); return; }
+      location.reload();
+    })
     .catch(() => { busy = false; alert('Ошибка сети'); });
 }
 
@@ -439,7 +686,12 @@ function toggleCorrect(checkbox) {
     });
 }
 
-setInterval(() => { if (!busy) location.reload(); }, 5000);
+setInterval(() => {
+  if (busy) return;
+  const el = document.activeElement;
+  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return;
+  location.reload();
+}, 5000);
 </script>
 </body>
 </html>`;

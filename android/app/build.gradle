@@ -1,0 +1,30 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.lquiz.mobile'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.lquiz.mobile'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Чтобы assembleRelease давал устанавливаемый APK без отдельного keystore.
+            // Для постоянной подписи заменить на свой signingConfig (см. android/README.md).
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

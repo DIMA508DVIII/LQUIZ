@@ -449,10 +449,12 @@ improved/
 │   ├── client.html           # Клиент команды
 │   └── questions.json        # Question bank
 ├── scripts/
-│   └── smoke.mjs             # Смоук-тест по длинному опросу
+│   ├── smoke.mjs             # Смоук-тест по длинному опросу
+│   └── convert_doc2json.py   # DOCX → JSON вопросов (Balkan-2 и др.), см. docs/CONVERTER.md
 ├── docs/
 │   ├── ARCHITECTURE.md     # This file
-│   └── API.md              # REST API reference
+│   ├── API.md              # REST API reference
+│   └── CONVERTER.md        # Конвертер DOCX → JSON (convert_doc2json.py)
 ├── .env.example            # Environment template
 ├── package.json            # Dependencies
 ├── tsconfig.json           # TypeScript config

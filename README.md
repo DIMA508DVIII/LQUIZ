@@ -103,14 +103,14 @@ cd android && ./gradlew :app:assembleRelease :host:assembleRelease
 `build_server.mjs` и `build_runtime.sh` поддерживают оба варианта и при отсутствии
 рабочей БД собирают её из `questions/` (только BINGO TG).
 
-## Конвертер DOCX → JSON (`scripts/convert_balkan_docx.py`)
+## Конвертер DOCX → JSON (`scripts/convert_doc2json.py`)
 
 Скрипт на основе прежнего `convert_balkan.py`, но читает сам Word-файл `.docx`
 (стандартная библиотека Python 3, без `python-docx`). Пример — пакет
 «Балканский (а)синхрон» (`Turnir Balkan-2.docx`):
 
 ```bash
-python3 scripts/convert_balkan_docx.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
+python3 scripts/convert_doc2json.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
     -o questions_BALKAN_2.json --media-dir qstns/qsns_pics
 ```
 
@@ -128,6 +128,8 @@ python3 scripts/convert_balkan_docx.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
   (плюс иллюстрация в комментарии вопроса 14 в обычном режиме пропускается).
   В публичной копии по-прежнему лежит только пакет BINGO TG; конвертер
   предназначен для генерации других пакетов в рабочую копию.
+
+Полное описание аргументов, разбора и ограничений — в [`docs/CONVERTER.md`](docs/CONVERTER.md).
 
 ## Вопросы
 
@@ -190,8 +192,9 @@ src/bot_runner.ts     старт бота дочерним процессом
 android/              Android-приложения (app — клиент, host — сервер на телефоне)
 scripts/start.mjs     сборка + импорт колоды + сервер
 scripts/bot.mjs       бот-игрок (LLM по HTTP)
-scripts/convert_balkan_docx.py  DOCX Balkan-2 → JSON вопросов
+scripts/convert_doc2json.py  DOCX (Balkan-2 и др.) → JSON вопросов
 scripts/check.sh      проверки
+docs/CONVERTER.md     описание конвертера DOCX → JSON
 docs/                 API, архитектура, известные проблемы, бэклог
 ```
 

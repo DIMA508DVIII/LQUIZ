@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-convert_balkan_docx.py — конвертер DOCX-пакета «Балканский (а)синхрон»
-в JSON для LQUIZ (формат questions_*.json: id, text, answer, commentary,
-а для вопросов с картинкой — image/media_kind/needs_media).
+convert_doc2json.py — конвертер DOCX-пакета вопросов (например «Балканский
+(а)синхрон», Turnir Balkan-2.docx) в JSON для LQUIZ (формат questions_*.json:
+id, text, answer, commentary, а для вопросов с картинкой — image/media_kind/
+needs_media).
 
 Сделан на основе qstns/convert_balkan.py (разбор блоков «Вопрос N»,
 Ответ/Зачёт/Комментарий/Источник/Автор), но читает сам .docx, а не
@@ -30,7 +31,7 @@ convert_balkan_docx.py — конвертер DOCX-пакета «Балканс
     в предыдущий вопрос не попадают.
 
 Запуск:
-    python3 scripts/convert_balkan_docx.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
+    python3 scripts/convert_doc2json.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
         -o questions_BALKAN_2.json
 По умолчанию JSON пишется в questions_BALKAN_2.json текущего каталога
 (имя даёт package_id = BALKAN_2 в import_bank.ts), а картинки — в
@@ -383,7 +384,7 @@ def convert(docx_path, media_dir, embed_images=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description='DOCX «Turnir Balkan-2.docx» → JSON вопросов LQUIZ (id, text, answer, commentary).'
+        description='DOCX (например Turnir Balkan-2.docx) → JSON вопросов LQUIZ (id, text, answer, commentary).'
     )
     ap.add_argument('input', help='путь к .docx (например "/mnt/g/4GK/Turnir Balkan-2.docx")')
     ap.add_argument(

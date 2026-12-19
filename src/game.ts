@@ -7,9 +7,23 @@ import { getQuestions } from './db.js';
 import { mediaUrlFor } from './media_url.js';
 import { normalizeAnswer, answerVariants, rawAnswerParts } from './answer_clean.js';
 import * as dbAnswers from './db_answers.js';
+import {
+  recordAnswer,
+  recordAnswerRejected,
+  recordAnswerScored,
+  recordGameFinished,
+  recordGameStarted,
+  recordQuestionShown,
+  recordRoomStopped,
+} from './metrics.js';
 import type { GameConfig, DBQuestion, LeaderboardEntry, MatchAnswer } from './types.js';
 
 export type BroadcastFn = (gameId: string, message: Record<string, unknown>) => void;
+
+/** Структурная строка события игры в stdout: `[EVENT] NAME {json}`. */
+function logEvent(event: string, fields: Record<string, unknown>): void {
+  console.log(`[EVENT] ${event} ${JSON.stringify(fields)}`);
+}
 
 export type GameState = 'IDLE' | 'QUESTION' | 'ENDING' | 'PAUSED' | 'GAME_OVER';
 
@@ -229,6 +243,7 @@ export class GameManager {
         }
       } catch (err) {
         console.error(`[GAME] ${gameId}: не удалось собрать колоду: ${(err as Error).message}`);
+        logEvent('GAME_START_FAILED', { gameId, error: (err as Error).message });
         room.state = 'GAME_OVER';
         room.questions = [];
         room.currentIndex = -1;
@@ -251,6 +266,7 @@ export class GameManager {
       room.state = 'GAME_OVER';
       const where = packageId ? `в пакете ${packageId}` : 'в банке';
       console.log(`[GAME] ${gameId}: старт отклонён — ${where} нет вопросов с заполненным ответом`);
+      logEvent('GAME_START_REJECTED', { gameId, reason: 'no_questions', packageId });
       this.broadcast(gameId, { type: 'GAME_OVER', leaderboard: [], finalScore: 0 });
       return {
         ok: false,
@@ -267,6 +283,8 @@ export class GameManager {
         `${packageId ? `, пакет ${packageId}` : ''}, раунд ${Math.round(this.config.ROUND_TIME_MS / 1000)} с, ` +
         `очков за верный ${this.config.POINTS_PER_CORRECT}`
     );
+    recordGameStarted();
+    logEvent('GAME_STARTED', { gameId, questions: room.questions.length, packageId });
     this.nextQuestion(gameId, room);
     return { ok: true, questions: room.questions.length, packageId };
   }
@@ -287,6 +305,8 @@ export class GameManager {
 
     if (!question) {
       console.log(`[ANSWER] ${gameId}: ${teamId} — активного вопроса нет, ответ отброшен`);
+      recordAnswerRejected();
+      logEvent('ANSWER_REJECTED', { gameId, team: teamId, reason: 'no_question' });
       return false;
     }
 
@@ -298,6 +318,13 @@ export class GameManager {
         `[ANSWER] ${gameId}: Q${question.question_id} ${teamId} «${brief(answerText, 60)}» — ` +
           'опоздал, вовремя данный ответ сохранён'
       );
+      recordAnswerRejected();
+      logEvent('ANSWER_REJECTED', {
+        gameId,
+        team: teamId,
+        questionId: question.question_id,
+        reason: 'late_after_ontime',
+      });
       return false;
     }
 
@@ -312,6 +339,14 @@ export class GameManager {
       `[ANSWER] ${gameId}: Q${question.question_id} ${teamId} «${brief(answerText, 60)}» ` +
         `${onTime ? 'вовремя' : 'опоздал — очков не будет'}`
     );
+    recordAnswer(onTime);
+    logEvent('ANSWER', {
+      gameId,
+      team: teamId,
+      questionId: question.question_id,
+      onTime,
+      answer: brief(answerText, 60),
+    });
     return onTime;
   }
 
@@ -321,6 +356,7 @@ export class GameManager {
     room.state = 'IDLE';
     room.currentIndex = -1;
     console.log(`[GAME] ${gameId}: игра остановлена (было вопросов ${room.questions.length})`);
+    logEvent('GAME_STOPPED', { gameId, questions: room.questions.length });
   }
 
   /** Отметить активность комнаты (например, очередной /poll) без её создания. */
@@ -373,6 +409,8 @@ export class GameManager {
     this.rooms.delete(gameId);
 
     console.log(`[ROOM] ${gameId}: остановлена — ${reason}`);
+    recordRoomStopped();
+    logEvent('ROOM_STOPPED', { gameId, reason });
     this.broadcast(gameId, {
       type: 'ROOM_STOPPED',
       gameId,
@@ -420,6 +458,8 @@ export class GameManager {
         console.log(
           `[GC] комната ${gameId} остановлена: нет игроков ${Math.round(idleFor / 1000)} с (state=${room.state})`
         );
+        recordRoomStopped();
+        logEvent('ROOM_STOPPED', { gameId, reason: 'abandoned' });
         continue;
       }
 
@@ -483,6 +523,13 @@ export class GameManager {
       `[GAME] ${gameId}: Q${room.currentIndex + 1}/${room.questions.length} ` +
         `(id ${question.question_id}) «${brief(question.question_text)}»`
     );
+    recordQuestionShown();
+    logEvent('NEW_QUESTION', {
+      gameId,
+      questionId: question.question_id,
+      index: room.currentIndex + 1,
+      total: room.questions.length,
+    });
 
     this.arm(room, 'questionTimer', this.config.ROUND_TIME_MS, () => this.endQuestion(gameId, room));
   }
@@ -506,6 +553,11 @@ export class GameManager {
     console.log(
       `[GAME] ${gameId}: Q${question.question_id} время вышло, правильный ответ «${brief(question.correct_answer_id, 60)}»`
     );
+    logEvent('SHOW_CORRECT_ANSWER', {
+      gameId,
+      questionId: question.question_id,
+      answer: brief(question.correct_answer_id, 60),
+    });
 
     this.arm(
       room,
@@ -536,6 +588,13 @@ export class GameManager {
         `[SCORE] ${gameId}: Q${question.question_id} ${answer.team_id} — ` +
           `${isCorrect ? 'верно' : 'неверно'} «${brief(answer.team_answer, 40)}»`
       );
+      recordAnswerScored(isCorrect);
+      logEvent('SCORE', {
+        gameId,
+        questionId: question.question_id,
+        team: answer.team_id,
+        correct: isCorrect,
+      });
     }
 
     const leaderboard = this.leaderboard(gameId);
@@ -572,6 +631,11 @@ export class GameManager {
     console.log(
       `[GAME] ${gameId}: пауза после Q${answeredCount} на ${Math.round(this.config.PAUSE_DURATION_MS / 1000)} с`
     );
+    logEvent('GAME_PAUSED', {
+      gameId,
+      afterQuestion: answeredCount,
+      durationMs: this.config.PAUSE_DURATION_MS,
+    });
 
     this.arm(room, 'pauseTimer', this.config.PAUSE_DURATION_MS, () => {
       this.broadcast(gameId, {
@@ -579,6 +643,7 @@ export class GameManager {
         message: 'Игра продолжается',
         duration: 0,
       });
+      logEvent('GAME_RESUMED', { gameId });
       this.nextQuestion(gameId, room);
     });
   }
@@ -592,6 +657,12 @@ export class GameManager {
       `[GAME] ${gameId}: конец игры — ` +
         (leaderboard.map((entry) => `${entry.team_id}: ${entry.score}`).join(', ') || 'без ответов')
     );
+    recordGameFinished();
+    logEvent('GAME_OVER', {
+      gameId,
+      teams: leaderboard.length,
+      topScore: leaderboard[0]?.score ?? 0,
+    });
     this.broadcast(gameId, {
       type: 'GAME_OVER',
       leaderboard,

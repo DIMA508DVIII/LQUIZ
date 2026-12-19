@@ -47,7 +47,7 @@ START → NEW_QUESTION → [30s timer] → ROUND_ENDED → SHOW_CORRECT_ANSWER
 
 | Method | Endpoint | Auth | Description |
 |--------|----------|------|-------------|
-| GET | `/status` | None | Health check + счётчики вопросов/архива |
+| GET | `/status` | None | Health check + счётчики вопросов/архива/метрик (`metrics`) |
 | GET | `/` , `/client.html` | None | Клиент команды (открывает `/quiz`) |
 | GET | `/dashboard` | Admin | Live game state + answers + leaderboard |
 | GET | `/images/*` | None | Static images from `qstns/images/` |

@@ -170,8 +170,7 @@
 - **GitHub Actions** — добавлен `.github/workflows/check.yml` (Node 22, `npm ci --include=dev`,
   sqlite3 CLI при необходимости, `npm run check`) на push в `main`, pull_request и workflow_dispatch.
   Remote `origin` = `DIMA508DVIII/LQUIZ`; в `main` публикуется дерево `publish/`.
-- **Метрики** — по-прежнему только `/status`: числа запросов, 429 и ошибок
-  наружу не отдаются.
+- **Метрики — закрыто 2026-12-19.** `GET /status` отдаёт `metrics`: `requests.total`/`byStatus`/`byClass`, `rateLimited` (429), `clientErrors` (4xx), `errors` (5xx), `game` (старты, вопросы, ответы, зачёт, остановки комнат), `startedAt`/`uptimeSec`. События игры пишутся в stdout строками `[EVENT] NAME {json}` (`GAME_STARTED`, `NEW_QUESTION`, `ANSWER`, `SCORE`, `SHOW_CORRECT_ANSWER`, `GAME_OVER`, `ROOM_STOPPED`, …); проверка — `scripts/test_metrics.mjs` в `npm run check`. Осталось вне процесса: внешний сбор/алерты (Prometheus/healthchecks) и ротация логов.
 
 ---
 

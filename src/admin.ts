@@ -14,6 +14,7 @@ import { networkInterfaces } from 'node:os';
 import QRCode from 'qrcode';
 import { RateLimiter, rateLimitKey } from './rate_limit.js';
 import * as dbAnswers from './db_answers.js';
+import { snapshotMetrics } from './metrics.js';
 
 // -----------------------------------------------------------------
 //  Хелперы
@@ -123,6 +124,7 @@ export function registerAdminRoutes(
       questions: db.countQuestions(config.GAME_ID),
       archived: db.countArchivedQuestions(),
       rooms: gameManager.listRooms().length,
+      metrics: snapshotMetrics(),
     });
   });
 

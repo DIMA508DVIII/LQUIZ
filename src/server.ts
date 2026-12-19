@@ -16,6 +16,7 @@ import { pollBroker } from './poll_broker.js';
 import * as db from './db.js';
 import { loadBankDeck, markBankPlayed, packageIdForFile } from './question_bank.js';
 import { extractInlineMedia } from './media_url.js';
+import { recordHttpRequest } from './metrics.js';
 import type { GameConfig, RawQuestion } from './types.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -25,6 +26,15 @@ const __dirname = dirname(__filename);
 const REPO_ROOT = resolve(__dirname, '..', '..');
 
 const fastify: FastifyInstance = Fastify({ logger: true });
+
+// Счётчики HTTP для /status.metrics: onResponse видит и 429 из лимитера
+// (preHandler), и 404, и 5xx от обработчика ошибок Fastify.
+fastify.addHook('onResponse', async (_request, reply) => {
+  recordHttpRequest(reply.statusCode);
+});
+fastify.addHook('onError', async (request, _reply, error) => {
+  request.log.error({ err: error }, '[ERROR] ошибка обработки запроса');
+});
 
 // Сколько держим в памяти отработавшую/осиротевшую комнату и как часто
 // проверяем (10 минут хватает, чтобы админка дочитала итоги игры).

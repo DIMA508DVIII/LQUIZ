@@ -74,11 +74,45 @@ No auth required. Returns:
   "state": "IDLE",
   "questions": 36,
   "archived": 78,
-  "rooms": 0
+  "rooms": 0,
+  "metrics": {
+    "startedAt": "2026-12-19T20:00:00.000Z",
+    "uptimeSec": 123,
+    "requests": {
+      "total": 42,
+      "byStatus": { "200": 40, "401": 1, "429": 1 },
+      "byClass": { "1xx": 0, "2xx": 40, "3xx": 0, "4xx": 2, "5xx": 0, "other": 0 }
+    },
+    "rateLimited": 1,
+    "clientErrors": 2,
+    "errors": 0,
+    "game": {
+      "started": 1,
+      "finished": 1,
+      "questionsShown": 3,
+      "answers": 4,
+      "onTime": 4,
+      "late": 0,
+      "rejected": 0,
+      "correct": 2,
+      "wrong": 2,
+      "roomStops": 0
+    }
+  }
 }
 ```
 
 `rooms` — число комнат в памяти (лобби/активные игры); в состоянии покоя 0.
+
+`metrics` — счётчики процесса в памяти с момента старта (без внешнего сборщика):
+`requests.total` — все HTTP-ответы (клиент, `/poll`, статика, админка; сам `/status` учитывается уже после ответа);
+`byStatus` — точные коды 100..599, `byClass` — классы `1xx..5xx` + `other`;
+`rateLimited` — ответы 429 (лимит админки и переполнение `/poll`), `clientErrors` — все 4xx, `errors` — все 5xx;
+`game` — события игры: старты/финиши, показанные вопросы, ответы (`onTime`/`late`/`rejected`), зачтённые/незачтённые (`correct`/`wrong`), остановки комнат.
+
+Игровые события дополнительно пишутся в stdout отдельными строками `[EVENT] NAME {json}`:
+`GAME_STARTED`, `GAME_START_REJECTED`, `GAME_START_FAILED`, `NEW_QUESTION`, `ANSWER`, `ANSWER_REJECTED`, `SHOW_CORRECT_ANSWER`, `SCORE`, `GAME_PAUSED`, `GAME_RESUMED`, `GAME_OVER`, `GAME_STOPPED`, `ROOM_STOPPED`.
+Пример: `[EVENT] NEW_QUESTION {"gameId":"GM1","questionId":2,"index":1,"total":36}`.
 
 ---
 
@@ -605,6 +639,12 @@ async function submitAnswer(answer, questionId) {
 ---
 
 ## Changelog
+
+### 2026-12-19 — `/status.metrics` и события игры в логе
+
+- `GET /status` дополнен объектом `metrics`: счётчики HTTP-запросов (`requests.total`, `byStatus`, `byClass`), `rateLimited` (429), `clientErrors` (4xx), `errors` (5xx) и игровые счётчики (`game.started/finished/questionsShown/answers/onTime/late/rejected/correct/wrong/roomStops`); `startedAt`/`uptimeSec` — время работы процесса.
+- Счётчики HTTP собираются хуком `onResponse` (включая 429 из лимитера, 404 и 5xx); игра пишет структурные строки `[EVENT] NAME {json}` в stdout: `GAME_STARTED`, `NEW_QUESTION`, `ANSWER`, `ANSWER_REJECTED`, `SHOW_CORRECT_ANSWER`, `SCORE`, `GAME_PAUSED`, `GAME_RESUMED`, `GAME_OVER`, `GAME_STOPPED`, `ROOM_STOPPED` (плюс `GAME_START_REJECTED`/`GAME_START_FAILED`).
+- Проверки: `scripts/test_metrics.mjs` (юнит + HTTP против живого сервера) добавлен в `npm run check`; смоук дополнительно проверяет наличие `[EVENT]`-строк в логе.
 
 ### 2026-12-19 — комнаты, остановка, QR
 

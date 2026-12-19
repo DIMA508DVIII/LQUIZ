@@ -67,6 +67,9 @@ if npx tsx scripts/test_deck_rotation.mjs; then :; else bad "колода не �
 step "комнаты и QR"
 if npx tsx scripts/test_rooms.mjs; then :; else bad "комнаты: список/остановка/автозакрытие/QR"; fi
 
+step "метрики (юнит)"
+if npx tsx scripts/test_metrics.mjs; then :; else bad "метрики: счётчики запросов/429/ошибок/событий"; fi
+
 # Бот как параметр сервера (BOT=1) перед стартом зовёт `bot.mjs --check`.
 # Проверяем оба исхода без модели: есть/нет — код выхода 0/3.
 step "бот: проверка модели (--check)"
@@ -152,6 +155,24 @@ if [ "$LIMITED" -gt 0 ] && [ "$HITS" -ge 50 ]; then
   ok "70 запросов без токена: $HITS отказов по токену, $LIMITED по лимиту"
 else
   bad "лимит не сработал: 200-х $HITS, 429-х $LIMITED"
+fi
+
+# --- 6b. метрики /status и события игры в логе -----------------------
+step "метрики /status и события игры"
+if npx tsx scripts/test_metrics.mjs --http "$PORT"; then
+  ok "метрики /status: запросы, 429, ошибки, события игры"
+else
+  bad "метрики /status не сошлись"
+fi
+EVENTS_OK=1
+for ev in GAME_STARTED NEW_QUESTION ANSWER SHOW_CORRECT_ANSWER SCORE GAME_OVER; do
+  if ! grep -q "^\[EVENT\] $ev " /tmp/lquiz_check_server.log; then
+    EVENTS_OK=0
+    bad "в логе нет события [EVENT] $ev"
+  fi
+done
+if [ "$EVENTS_OK" = "1" ]; then
+  ok "события игры в логе: GAME_STARTED, NEW_QUESTION, ANSWER, SHOW_CORRECT_ANSWER, SCORE, GAME_OVER"
 fi
 
 # --- 7. версия схемы -------------------------------------------------

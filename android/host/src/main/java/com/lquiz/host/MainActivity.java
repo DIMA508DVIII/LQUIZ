@@ -66,6 +66,7 @@ public class MainActivity extends Activity {
     private static final String KEY_TOKEN = "token";
     private static final String KEY_TOTAL = "total";
     private static final String KEY_ROUND = "round_sec";
+    private static final String KEY_JSON = "json_package";
     private static final String KEY_BG_PROMPTED = "bg_prompted";
 
     private static final int COLOR_BG = Color.parseColor("#F8FAFC");
@@ -79,6 +80,7 @@ public class MainActivity extends Activity {
     private EditText tokenInput;
     private EditText totalInput;
     private EditText roundInput;
+    private EditText jsonInput;
     private Button toggleBtn;
     private Button adminBtn;
     private TextView statusText;
@@ -191,6 +193,13 @@ public class MainActivity extends Activity {
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         body.addView(tokenInput);
         body.addView(hint("Нужен для /dashboard и POST /start. Бот не запускается."));
+
+        body.addView(label("JSON (memojson)"));
+        jsonInput = inputMultiline(prefs.getString(KEY_JSON, ""));
+        body.addView(jsonInput);
+        body.addView(hint("Вставьте JSON вопросов (массив [{text, answer, commentary}] или {\"questions\":[...]}). "
+                + "При старте сервера он импортируется в банк как пакет memojson — "
+                + "выберите memojson в админке в списке пакетов. Поле можно оставить пустым."));
 
         // Кнопка Старт/Стоп
         toggleBtn = new Button(this);
@@ -418,6 +427,24 @@ public class MainActivity extends Activity {
         return e;
     }
 
+    private EditText inputMultiline(String value) {
+        EditText e = new EditText(this);
+        e.setText(value);
+        e.setTextSize(14);
+        e.setTextColor(COLOR_TEXT);
+        e.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        e.setSingleLine(false);
+        e.setGravity(Gravity.TOP | Gravity.START);
+        e.setMinLines(4);
+        e.setMaxLines(10);
+        e.setTypeface(Typeface.MONOSPACE);
+        e.setPadding(dp(12), dp(12), dp(12), dp(12));
+        e.setBackground(rounded(Color.WHITE, 8));
+        return e;
+    }
+
     private GradientDrawable rounded(int color, int radiusDp) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
@@ -472,12 +499,31 @@ public class MainActivity extends Activity {
         roomInput.setText(room);
         tokenInput.setText(token);
 
+        String jsonText = jsonInput.getText().toString().trim();
+        if (!jsonText.isEmpty()) {
+            try {
+                if (jsonText.startsWith("[")) {
+                    new JSONArray(jsonText);
+                } else {
+                    JSONObject obj = new JSONObject(jsonText);
+                    if (!obj.has("questions")) {
+                        throw new Exception("ожидался массив или объект с полем questions");
+                    }
+                }
+            } catch (Exception e) {
+                Toast.makeText(this, "JSON: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                jsonInput.requestFocus();
+                return;
+            }
+        }
+
         prefs.edit()
                 .putString(KEY_PORT, String.valueOf(port))
                 .putString(KEY_ROOM, room)
                 .putString(KEY_TOKEN, token)
                 .putString(KEY_TOTAL, String.valueOf(total))
                 .putString(KEY_ROUND, String.valueOf(roundSec))
+                .putString(KEY_JSON, jsonText)
                 .apply();
 
         Intent start = new Intent(this, ServerService.class)
@@ -486,7 +532,8 @@ public class MainActivity extends Activity {
                 .putExtra(ServerService.EXTRA_ROOM, room)
                 .putExtra(ServerService.EXTRA_TOKEN, token)
                 .putExtra(ServerService.EXTRA_TOTAL, total)
-                .putExtra(ServerService.EXTRA_ROUND, roundSec);
+                .putExtra(ServerService.EXTRA_ROUND, roundSec)
+                .putExtra(ServerService.EXTRA_JSON, jsonText);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(start);
         } else {

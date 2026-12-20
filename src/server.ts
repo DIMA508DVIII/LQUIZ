@@ -14,7 +14,7 @@ import { registerPollRoutes } from './poll.js';
 import { startBot, type BotHandle } from './bot_runner.js';
 import { pollBroker } from './poll_broker.js';
 import * as db from './db.js';
-import { loadBankDeck, markBankPlayed, packageIdForFile } from './question_bank.js';
+import { loadBankDeck, markBankPlayed, packageIdForFile, importQuestionsFromFiles } from './question_bank.js';
 import { extractInlineMedia } from './media_url.js';
 import { recordHttpRequest } from './metrics.js';
 import type { GameConfig, RawQuestion } from './types.js';
@@ -254,6 +254,42 @@ function collectLanUrls(port: number): string[] {
 //  Bootstrap
 // -----------------------------------------------------------------
 
+function importMemoJsonFromEnv(): void {
+  const filePath = (process.env.MEMOJSON_FILE ?? '').trim();
+  if (!filePath) return;
+  if (!existsSync(filePath)) {
+    console.warn(`⚠️  [MEMOJSON] файл не найден: ${filePath}`);
+    return;
+  }
+  try {
+    const fileName = basename(filePath);
+    const stats = importQuestionsFromFiles(dirname(filePath), {
+      file: fileName,
+      packageId: 'memojson',
+      replace: true,
+    });
+    const st = stats[0];
+    if (!st) {
+      console.warn(`⚠️  [MEMOJSON] файл ${fileName} не подошёл под questions*.json`);
+      return;
+    }
+    if (st.errors.length > 0) {
+      console.warn(`⚠️  [MEMOJSON] ${st.errors.join('; ')}`);
+      return;
+    }
+    const imported = st.inserted + st.alreadyPresent;
+    console.log(
+      `✅ [MEMOJSON] пакет memojson: ${imported} вопросов ` +
+        `(новых ${st.inserted}, без ответа ${st.withoutAnswer}, пропущено ${st.skippedNoText + st.skippedPlaceholder})`
+    );
+    if (imported === 0) {
+      console.warn('⚠️  [MEMOJSON] в JSON не нашлось вопросов для импорта');
+    }
+  } catch (err) {
+    console.warn(`⚠️  [MEMOJSON] не удалось импортировать ${filePath}: ${(err as Error).message}`);
+  }
+}
+
 export async function bootstrap(config: GameConfig): Promise<void> {
   // 1. БД
   // Сначала выбор рабочего файла: если разрешена копия на ext4 — снимаем её
@@ -264,6 +300,11 @@ export async function bootstrap(config: GameConfig): Promise<void> {
     `🗄️  БД: ${db.dbPath()}${db.isUsingCopy() ? ' (локальная копия)' : ''}` +
       (config.DB_SYNC_BACK && db.isUsingCopy() ? ' · слияние при остановке: включено' : '')
   );
+
+  // 1b. Если передан JSON-пакет (поле в Android-хосте или MEMOJSON_FILE в env),
+  // импортируем/заменяем пакет `memojson` в банке ДО сборки колоды. Ошибки JSON
+  // не валят сервер: пишем предупреждение и работаем с остальным банком.
+  importMemoJsonFromEnv();
 
   // 2. Игровой менеджер
   // Комнаты живут в памяти: пустые выкидываем сразу, отработавшие — по TTL,

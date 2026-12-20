@@ -488,6 +488,7 @@ improved/
 │   ├── test_sessions.mjs     # История партий (юнит + HTTP)
 │   ├── test_metrics.mjs      # Метрики /status, /metrics и [EVENT]
 │   ├── test_migrations.mjs   # Старая questions_arch + import_answers.py ×2
+│   ├── test_memojson.mjs     # Пакет memojson из JSON (юнит + HTTP)
 │   ├── lquiz.logrotate.example # Пример ротации файла лога
 │   └── convert_doc2json.py   # DOCX → JSON вопросов (Balkan-2 и др.), см. docs/CONVERTER.md
 ├── docs/

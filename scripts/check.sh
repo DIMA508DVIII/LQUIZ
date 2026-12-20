@@ -25,6 +25,7 @@ cd "$REPO_ROOT"
 
 DB_REAL="${DB_FILE:-$REPO_ROOT/hermes_chgk.db}"
 TMP_DB="$(mktemp /tmp/lquiz_check_XXXXXX.db)"
+TMP_MEMOJSON="$(mktemp -d /tmp/lquiz_memojson_XXXXXX)"
 PORT=""
 SERVER_PID=""
 FAILED=0
@@ -36,6 +37,7 @@ cleanup() {
     kill -9 "$SERVER_PID" 2>/dev/null
   fi
   rm -f "$TMP_DB" "$TMP_DB-wal" "$TMP_DB-shm"
+  rm -rf "$TMP_MEMOJSON"
 }
 trap cleanup EXIT
 
@@ -75,6 +77,9 @@ if npx tsx scripts/test_sessions.mjs; then :; else bad "история парт�
 
 step "миграции и import_answers (юнит)"
 if npx tsx scripts/test_migrations.mjs; then :; else bad "миграция старой questions_arch / import_answers.py"; fi
+
+step "memojson JSON-пакет (юнит)"
+if npx tsx scripts/test_memojson.mjs; then :; else bad "memojson: импорт/замена пакета из JSON"; fi
 
 # Бот как параметр сервера (BOT=1) перед стартом зовёт `bot.mjs --check`.
 # Проверяем оба исхода без модели: есть/нет — код выхода 0/3.
@@ -118,8 +123,16 @@ if [ -z "$PORT" ]; then bad "не нашёл свободный порт в 3210
 ADMIN_TOKEN="check$RANDOM$RANDOM"
 GAME_ID="CHECK$RANDOM"
 
+cat > "$TMP_MEMOJSON/questions_memojson.json" <<'EOF'
+[
+  {"id": 1, "text": "Какой город является столицей Франции и известен Эйфелевой башней?", "answer": "Париж"},
+  {"id": 2, "text": "Какая река протекает через Египет и впадает в Средиземное море?", "answer": "Нил"}
+]
+EOF
+
 DB_FILE="$TMP_DB" PORT="$PORT" HOST=127.0.0.1 \
 ADMIN_TOKEN="$ADMIN_TOKEN" GAME_ID="$GAME_ID" \
+MEMOJSON_FILE="$TMP_MEMOJSON/questions_memojson.json" \
 TOTAL_QUESTIONS=3 ROUND_TIME_MS=3000 COOLDOWN_TIME_MS=500 PAUSE_AFTER_QUESTIONS=99 \
 node dist/index.js > /tmp/lquiz_check_server.log 2>&1 &
 SERVER_PID=$!
@@ -154,6 +167,13 @@ if npx tsx scripts/test_sessions.mjs --http "$PORT" "$ADMIN_TOKEN"; then
   ok "история партий: /admin/sessions и состав партии после смоука"
 else
   bad "история партий: /admin/sessions или состав партии"
+fi
+
+step "memojson JSON-пакет (HTTP)"
+if npx tsx scripts/test_memojson.mjs --http "$PORT" "$ADMIN_TOKEN"; then
+  ok "memojson: пакет в списке админки и старт игры из него"
+else
+  bad "memojson: пакет не появился в списке или не стартует"
 fi
 
 # --- 6. лимиты частоты ----------------------------------------------

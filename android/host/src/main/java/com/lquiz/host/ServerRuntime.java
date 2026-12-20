@@ -159,7 +159,7 @@ final class ServerRuntime {
     }
 
     static void start(Context ctx, int p, String room, String token, int totalQuestions,
-                      int roundSeconds) {
+                      int roundSeconds, String memoJson) {
         synchronized (LOCK) {
             if (running || (process != null && process.isAlive())) return;
             port = p;
@@ -192,6 +192,18 @@ final class ServerRuntime {
                     throw new IOException("Не найден бандл сервера: " + serverJs);
                 }
 
+                // JSON-пакет (поле "JSON (memojson)"): пишем файл в filesDir и
+                // передаём серверу MEMOJSON_FILE — он импортирует его в банк как
+                // пакет memojson до сборки колоды.
+                File memoFile = new File(runtimeDir, "questions_memojson.json");
+                if (memoJson != null && !memoJson.trim().isEmpty()) {
+                    byte[] bytes = memoJson.trim().getBytes(StandardCharsets.UTF_8);
+                    try (OutputStream out = new FileOutputStream(memoFile)) {
+                        out.write(bytes);
+                    }
+                    log("JSON (memojson): " + bytes.length + " байт → " + memoFile.getName());
+                }
+
                 ProcessBuilder pb = new ProcessBuilder(
                         nodeBin.getAbsolutePath(),
                         serverJs.getAbsolutePath());
@@ -210,6 +222,11 @@ final class ServerRuntime {
                 env.put("ADMIN_TOKEN", token);
                 env.put("TOTAL_QUESTIONS", String.valueOf(totalQuestions));
                 env.put("ROUND_TIME_MS", String.valueOf(Math.max(1, roundSeconds) * 1000L));
+                if (memoJson != null && !memoJson.trim().isEmpty()) {
+                    env.put("MEMOJSON_FILE", memoFile.getAbsolutePath());
+                } else {
+                    env.remove("MEMOJSON_FILE");
+                }
                 env.put("DB_FILE", new File(appCtx.getFilesDir(), "hermes_chgk.db").getAbsolutePath());
                 env.put("DB_COPY_DIR", "off");
                 env.put("DB_SYNC_BACK", "0");

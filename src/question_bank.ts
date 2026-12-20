@@ -203,12 +203,25 @@ interface BankRow {
   last_played_at?: string | null;
 }
 
+export interface ImportQuestionsOptions {
+  /** Импортировать только этот файл (по имени, без пути). */
+  file?: string;
+  /** Явный package_id (иначе — packageIdForFile). */
+  packageId?: string;
+  /** Заменить содержимое пакета: старые строки пакета и их подсказки удаляются в той же транзакции. */
+  replace?: boolean;
+}
+
 // Импорт всех questions*.json из каталога dir. Идемпотентен.
-export function importQuestionsFromFiles(dir: string): FileImportStats[] {
+export function importQuestionsFromFiles(
+  dir: string,
+  options: ImportQuestionsOptions = {}
+): FileImportStats[] {
   const db = getInstance();
 
   const files = readdirSync(dir)
     .filter((f) => /^questions.*\.json$/i.test(f))
+    .filter((f) => !options.file || f === options.file)
     .sort();
 
   const findStmt = db.prepare('SELECT question_key FROM question_bank WHERE question_text_norm = ?');
@@ -274,7 +287,7 @@ export function importQuestionsFromFiles(dir: string): FileImportStats[] {
   const stats: FileImportStats[] = [];
 
   for (const file of files) {
-    const packageId = packageIdForFile(file);
+    const packageId = options.packageId || packageIdForFile(file);
     const stat: FileImportStats = {
       file,
       packageId,
@@ -308,6 +321,32 @@ export function importQuestionsFromFiles(dir: string): FileImportStats[] {
     stat.total = list.length;
 
     const insertMany = db.transaction((items: Array<Record<string, unknown>>) => {
+      if (options.replace) {
+        const oldKeys = db
+          .prepare('SELECT question_key FROM question_bank WHERE package_id = ?')
+          .all(packageId) as Array<{ question_key: string }>;
+        const hasSuggestions = Boolean(
+          db
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'answer_suggestions'")
+            .get()
+        );
+        const hasSkips = Boolean(
+          db
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'answer_suggestion_skips'")
+            .get()
+        );
+        const delSuggestion = hasSuggestions
+          ? db.prepare('DELETE FROM answer_suggestions WHERE question_key = ?')
+          : null;
+        const delSkip = hasSkips
+          ? db.prepare('DELETE FROM answer_suggestion_skips WHERE question_key = ?')
+          : null;
+        for (const row of oldKeys) {
+          delSuggestion?.run(row.question_key);
+          delSkip?.run(row.question_key);
+        }
+        db.prepare('DELETE FROM question_bank WHERE package_id = ?').run(packageId);
+      }
       for (const item of items) {
         // Раздатка может лежать тегом в тексте вопроса — вынимаем её до чистки.
         const inline = extractInlineMedia(item?.text);

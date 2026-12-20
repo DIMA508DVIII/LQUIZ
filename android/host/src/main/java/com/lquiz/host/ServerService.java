@@ -24,6 +24,7 @@ public class ServerService extends Service {
     static final String EXTRA_TOKEN = "token";
     static final String EXTRA_TOTAL = "total";
     static final String EXTRA_ROUND = "round_sec";
+    static final String EXTRA_JSON = "json_package";
 
     private static final String CHANNEL_ID = "lquiz_server";
     private static final int NOTIFICATION_ID = 1;
@@ -97,9 +98,10 @@ public class ServerService extends Service {
             String token = intent.getStringExtra(EXTRA_TOKEN);
             int total = intent.getIntExtra(EXTRA_TOTAL, 36);
             int roundSec = intent.getIntExtra(EXTRA_ROUND, 30);
+            String jsonText = intent.getStringExtra(EXTRA_JSON);
             if (room == null || room.isEmpty()) room = "GM1";
             if (token == null) token = "LQUIZ";
-            ServerRuntime.start(this, port, room, token, total, roundSec);
+            ServerRuntime.start(this, port, room, token, total, roundSec, jsonText);
         }
         return START_NOT_STICKY;
     }

@@ -480,6 +480,8 @@ improved/
 │   ├── poll.ts               # Длинный опрос: GET /poll + POST /ready|/answer|/start
 │   ├── poll_broker.ts        # Журнал событий комнаты (курсор, буфер, ожидающие)
 │   ├── admin.ts              # REST admin routes
+│   ├── docx_parse.ts         # DOCX → вопросы (TS-порт convert_doc2json для хоста/сервера)
+│   ├── docx_import.ts        # Импорт DOCX в банк (POST /admin/import-docx)
 │   ├── server.ts             # Fastify init + bootstrap
 │   ├── client.html           # Клиент команды
 │   └── questions.json        # Question bank
@@ -489,13 +491,16 @@ improved/
 │   ├── test_metrics.mjs      # Метрики /status, /metrics и [EVENT]
 │   ├── test_migrations.mjs   # Старая questions_arch + import_answers.py ×2
 │   ├── test_memojson.mjs     # Пакет memojson из JSON (юнит + HTTP)
+│   ├── test_docx_parse.mjs   # DOCX-парсер docx_parse.ts (синтетика + /mnt/g/4GK)
+│   ├── test_docx_import.mjs  # Импорт DOCX в банк через /admin/import-docx (юнит + HTTP)
 │   ├── lquiz.logrotate.example # Пример ротации файла лога
-│   └── convert_doc2json.py   # DOCX → JSON вопросов (Balkan-2 и др.), см. docs/CONVERTER.md
+│   ├── convert_doc2json.py   # DOCX → JSON вопросов (Balkan-2 и др.), см. docs/CONVERTER.md
+│   └── convert_doc2json_ts.mjs # CLI поверх docx_parse.ts (тот же JSON)
 ├── docs/
 │   ├── ARCHITECTURE.md     # This file
 │   ├── API.md              # REST API reference
 │   ├── MONITORING.md       # Prometheus, алерты, ротация логов
-│   └── CONVERTER.md        # Конвертер DOCX → JSON (convert_doc2json.py)
+│   └── CONVERTER.md        # Конвертер DOCX → JSON (Python + TS-порт)
 ├── .env.example            # Environment template
 ├── package.json            # Dependencies
 ├── tsconfig.json           # TypeScript config

@@ -6,7 +6,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { join, dirname, resolve, basename } from 'path';
 import { fileURLToPath } from 'url';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync } from 'fs';
 import { networkInterfaces } from 'os';
 import { registerAdminRoutes } from './admin.js';
 import { GameManager } from './game.js';
@@ -368,7 +368,14 @@ export async function bootstrap(config: GameConfig): Promise<void> {
 
   // Картинки, распознанные из скриншотов (банк, media_path = qsns_pics/<file>):
   // раздаём по /media/<file> прямо из исходной папки, без копирования.
+  // Папку создаём заранее: импорт DOCX (POST /admin/import-docx) может положить
+  // туда картинки уже после старта, а статик-роут должен быть зарегистрирован.
   const mediaRoot = join(REPO_ROOT, 'qstns', 'qsns_pics');
+  try {
+    mkdirSync(mediaRoot, { recursive: true });
+  } catch (err) {
+    console.warn(`⚠️  Не удалось создать папку qsns_pics (${mediaRoot}): ${(err as Error).message}`);
+  }
   if (existsSync(mediaRoot)) {
     await fastify.register(fastifyStatic, {
       root: mediaRoot,

@@ -27,7 +27,7 @@ Token is passed as CLI arg `[8]` or `ADMIN_TOKEN` env var. Case-insensitive matc
 | Группа | Endpoints | Лимит |
 |---|---|---|
 | Панели | `GET /dashboard`, `/admin/answers`, `/admin/questions-arch`, `/admin/questions-bank`, `/admin/sessions`, `/admin/session/:id` | 60 запросов/мин на IP |
-| Мутации | `POST /admin/start-game`, `/admin/toggle-correct`, `/admin/set-answer`, `/admin/accept-hint` | 10 запросов/мин на IP |
+| Мутации | `POST /admin/start-game`, `/admin/toggle-correct`, `/admin/set-answer`, `/admin/accept-hint`, `/admin/import-docx` | 10 запросов/мин на IP |
 
 При исчерпании:
 
@@ -232,6 +232,42 @@ Body (или query `gameId`):
 `404` — комнаты в памяти нет; `401` — нет/неверный токен.
 
 **Автоостановка брошенных комнат:** активная комната, которую никто не опрашивает дольше `ROOM_ABANDON_MS` (по умолчанию 5 минут, `GameManager.reap`), останавливается автоматически с тем же событием `ROOM_STOPPED` — «забытая» партия не крутит вопросы до конца колоды. `/poll` обновляет время последней активности комнаты.
+
+---
+
+### Import DOCX Package
+
+```
+POST /admin/import-docx?admin_token=YOUR_TOKEN&filename=SBR-4.docx&package=SBR_4
+Content-Type: application/octet-stream
+<сырые байты .docx>
+```
+
+Auth: **Required** (write limiter 10/мин). Тело — сам файл (до 50 МБ), не multipart.
+`filename` — имя файла (для id пакета и журнала), `package` — необязательный явный id
+(иначе транслитерируется из имени: `SBR-4.docx` → `SBR_4`, `Беларускае люстэрка 1.docx` →
+`BELARUSKAE_LYUSTERKA_1`). Разбор — `src/docx_parse.ts` (тот же алгоритм, что у
+`scripts/convert_doc2json.py`), импорт — `importQuestionsFromFiles(..., { replace: true })`:
+старые вопросы пакета с тем же id заменяются. Картинки-раздатки сохраняются в
+`qstns/qsns_pics/inline_<sha1>.<ext>` и доступны по `/media/<файл>`.
+
+Ответ `200`:
+
+```json
+{
+  "ok": true,
+  "packageId": "SBR_4",
+  "filename": "SBR-4.docx",
+  "questions": 36,
+  "media": 0,
+  "warnings": [],
+  "stats": { "total": 36, "inserted": 36, "alreadyPresent": 0, "withoutAnswer": 0, "withMedia": 0, "errors": [] }
+}
+```
+
+Ошибки: `400` — не ZIP/DOCX или неверный id пакета; `422` — в файле не найдено ни одного
+вопроса (например, глоссарий); `401` — нет/неверный токен. В `/dashboard` есть карточка
+«📄 Импорт пакета из DOCX» с выбором файла (работает в браузере и в `AdminActivity` на Android).
 
 ---
 
@@ -697,6 +733,12 @@ async function submitAnswer(answer, questionId) {
 ---
 
 ## Changelog
+
+### 2026-12-21 — импорт DOCX в банк (`POST /admin/import-docx`)
+
+- `POST /admin/import-docx` (auth, write limiter, тело — байты `.docx`, до 50 МБ): парсит `src/docx_parse.ts`, сохраняет картинки в `qstns/qsns_pics`, импортирует пакет с заменой (`importQuestionsFromFiles(..., { replace: true })`); id пакета из `?package=` или имени файла (транслит).
+- `/dashboard`: карточка «📄 Импорт пакета из DOCX» (input type=file + поле ID пакета) — работает и в Android `AdminActivity`.
+- Проверки: `scripts/test_docx_import.mjs` (юнит + HTTP) в `npm run check`.
 
 ### 2026-12-19 — Prometheus `/metrics`, CI Actions v7, тесты миграций
 

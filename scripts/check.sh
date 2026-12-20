@@ -84,6 +84,9 @@ if npx tsx scripts/test_docx_parse.mjs; then :; else bad "DOCX-парсер (doc
 step "memojson JSON-пакет (юнит)"
 if npx tsx scripts/test_memojson.mjs; then :; else bad "memojson: импорт/замена пакета из JSON"; fi
 
+step "DOCX-импорт в банк (юнит)"
+if npx tsx scripts/test_docx_import.mjs; then :; else bad "DOCX-импорт: importDocxBuffer / замена пакета / ошибки"; fi
+
 # Бот как параметр сервера (BOT=1) перед стартом зовёт `bot.mjs --check`.
 # Проверяем оба исхода без модели: есть/нет — код выхода 0/3.
 step "бот: проверка модели (--check)"
@@ -177,6 +180,13 @@ if npx tsx scripts/test_memojson.mjs --http "$PORT" "$ADMIN_TOKEN"; then
   ok "memojson: пакет в списке админки и старт игры из него"
 else
   bad "memojson: пакет не появился в списке или не стартует"
+fi
+
+step "DOCX-импорт в банк (HTTP)"
+if npx tsx scripts/test_docx_import.mjs --http "$PORT" "$ADMIN_TOKEN"; then
+  ok "DOCX: кнопка в дашборде, /admin/import-docx, пакет стартует игру"
+else
+  bad "DOCX: импорт через админку не сработал"
 fi
 
 # --- 6. лимиты частоты ----------------------------------------------

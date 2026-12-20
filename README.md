@@ -131,6 +131,19 @@ python3 scripts/convert_doc2json.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
 
 Полное описание аргументов, разбора и ограничений — в [`docs/CONVERTER.md`](docs/CONVERTER.md).
 
+Тот же разбор есть на TypeScript (`src/docx_parse.ts`, без зависимостей) — для импорта
+прямо из админки и с телефона в host-APK:
+
+- `POST /admin/import-docx?admin_token=…&filename=Имя.docx[&package=ID]` (тело — байты
+  `.docx`, `Content-Type: application/octet-stream`, до 50 МБ): парсит пакет, кладёт
+  картинки в `qstns/qsns_pics`, импортирует вопросы в банк с заменой пакета с тем же id;
+- в `/dashboard` — карточка «📄 Импорт пакета из DOCX» (выбор файла + необязательный ID
+  пакета), работает и в Android-админке (`AdminActivity`);
+- в host-APK — кнопка «📄 Импорт DOCX-пакета с телефона» (системный выбор файла, без
+  разрешений на хранилище);
+- CLI для настольной проверки: `npx tsx scripts/convert_doc2json_ts.mjs <docx> -o questions_<PKG>.json`;
+- тесты — `scripts/test_docx_parse.mjs` и `scripts/test_docx_import.mjs` в `npm run check`.
+
 ## Вопросы
 
 В публичной копии намеренно только один пакет: `questions/questions_BINGO_TG.json` —
@@ -188,11 +201,14 @@ src/poll.ts           длинный опрос — единственный т�
 src/game.ts           раунды, ответы, очки
 src/db.ts             SQLite: схема, миграции
 src/question_bank.ts  банк вопросов и импорт пакетов
+src/docx_parse.ts     DOCX → вопросы (TS-порт конвертера)
+src/docx_import.ts    импорт DOCX в банк (POST /admin/import-docx)
 src/bot_runner.ts     старт бота дочерним процессом
 android/              Android-приложения (app — клиент, host — сервер на телефоне)
 scripts/start.mjs     сборка + импорт колоды + сервер
 scripts/bot.mjs       бот-игрок (LLM по HTTP)
 scripts/convert_doc2json.py  DOCX (Balkan-2 и др.) → JSON вопросов
+scripts/convert_doc2json_ts.mjs  то же на TS (docx_parse.ts)
 scripts/check.sh      проверки
 .github/workflows/check.yml  CI: npm run check на push/PR
 scripts/lquiz.logrotate.example  пример ротации файла лога

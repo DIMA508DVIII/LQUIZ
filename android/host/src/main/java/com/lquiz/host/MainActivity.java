@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -18,6 +19,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
@@ -68,6 +70,7 @@ public class MainActivity extends Activity {
     private static final String KEY_ROUND = "round_sec";
     private static final String KEY_JSON = "json_package";
     private static final String KEY_BG_PROMPTED = "bg_prompted";
+    private static final int REQ_DOCX = 4101;
 
     private static final int COLOR_BG = Color.parseColor("#F8FAFC");
     private static final int COLOR_PRIMARY = Color.parseColor("#0F766E");
@@ -83,6 +86,8 @@ public class MainActivity extends Activity {
     private EditText jsonInput;
     private Button toggleBtn;
     private Button adminBtn;
+    private Button docxBtn;
+    private TextView docxStatusText;
     private TextView statusText;
     private TextView addressesText;
     private TextView logText;
@@ -258,6 +263,23 @@ public class MainActivity extends Activity {
         ablp.topMargin = dp(12);
         adminBtn.setOnClickListener(v -> openAdmin());
         body.addView(adminBtn, ablp);
+
+        // Импорт DOCX-пакета с телефона: системный выбор файла (SAF, без разрешений
+        // на хранилище) → POST /admin/import-docx → пакет в банке и списке админки.
+        docxBtn = new Button(this);
+        docxBtn.setText("📄 Импорт DOCX-пакета с телефона");
+        docxBtn.setAllCaps(false);
+        docxBtn.setTextSize(15);
+        docxBtn.setEnabled(false);
+        LinearLayout.LayoutParams dblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dblp.topMargin = dp(12);
+        docxBtn.setOnClickListener(v -> pickDocx());
+        body.addView(docxBtn, dblp);
+
+        docxStatusText = hint("Выберите .docx-пакет вопросов: сервер разберёт его, сохранит картинки "
+                + "и добавит пакет в банк (id — из имени файла, например SBR-4.docx → SBR_4).");
+        body.addView(docxStatusText);
 
         // QR-код для подключения игроков (QR для подключения игроков)
         qrImage = new ImageView(this);
@@ -554,6 +576,149 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Кнопка «Импорт DOCX»: системный выбор файла (SAF), без разрешений на хранилище. */
+    private void pickDocx() {
+        if (!ServerRuntime.isRunning()) {
+            Toast.makeText(this, "Сначала запустите сервер", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            // Тип */* — надёжнее MIME .docx: часть файловых менеджеров отдаёт
+            // docx как application/octet-stream. Расширение проверяем сами.
+            i.setType("*/*");
+            startActivityForResult(i, REQ_DOCX);
+        } catch (Exception e) {
+            try {
+                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                i.setType("*/*");
+                startActivityForResult(Intent.createChooser(i, "Выберите .docx"), REQ_DOCX);
+            } catch (Exception e2) {
+                Toast.makeText(this, "Не удалось открыть выбор файла: " + e2.getMessage(),
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_DOCX || resultCode != RESULT_OK || data == null || data.getData() == null) {
+            return;
+        }
+        final Uri uri = data.getData();
+        String name = displayName(uri);
+        if (name == null || name.trim().isEmpty()) name = "package.docx";
+        if (!name.toLowerCase(Locale.ROOT).endsWith(".docx")) {
+            Toast.makeText(this, "Нужен файл .docx (старый бинарный .doc не поддерживается)",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        final String fileName = name;
+        final int port = ServerRuntime.getPort();
+        final String token = ServerRuntime.getAdminToken();
+        if (docxStatusText != null) docxStatusText.setText("Импорт " + fileName + "…");
+        Toast.makeText(this, "Импортирую " + fileName + "…", Toast.LENGTH_SHORT).show();
+
+        new Thread(() -> {
+            String message;
+            boolean success = false;
+            try {
+                byte[] bytes = readUriBytes(uri, 50 * 1024 * 1024);
+                String url = "http://127.0.0.1:" + port + "/admin/import-docx?admin_token="
+                        + Uri.encode(token) + "&filename=" + Uri.encode(fileName);
+                String resp = httpPostBytes(url, bytes);
+                JSONObject obj = new JSONObject(resp);
+                success = obj.optBoolean("ok", false);
+                if (success) {
+                    int questions = obj.optInt("questions", 0);
+                    JSONObject stats = obj.optJSONObject("stats");
+                    int inserted = stats != null ? stats.optInt("inserted", questions) : questions;
+                    int media = obj.optInt("media", 0);
+                    String pkg = obj.optString("packageId", "?");
+                    message = "Готово: пакет " + pkg + " — " + questions + " вопросов (новых "
+                            + inserted + ", картинок " + media + "). Выберите пакет в админке.";
+                } else {
+                    message = "Ошибка: " + obj.optString("error", "импорт не удался");
+                    JSONArray w = obj.optJSONArray("warnings");
+                    if (w != null && w.length() > 0) message += "\n" + w.optString(0);
+                }
+            } catch (Exception e) {
+                message = "Ошибка импорта: " + e.getMessage();
+            }
+            final String result = message;
+            final boolean ok = success;
+            handler.post(() -> {
+                if (docxStatusText != null) docxStatusText.setText(result);
+                Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+                if (ok) forceRefreshRooms();
+            });
+        }).start();
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri,
+                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) return c.getString(idx);
+            }
+        } catch (Exception ignored) {
+            // возьмём имя из URI ниже
+        }
+        String last = uri.getLastPathSegment();
+        return last != null ? last : "package.docx";
+    }
+
+    private byte[] readUriBytes(Uri uri, int maxBytes) throws Exception {
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            if (in == null) throw new Exception("не удалось открыть файл");
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            int total = 0;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > maxBytes) {
+                    throw new Exception("файл больше " + (maxBytes / (1024 * 1024)) + " МБ");
+                }
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private String httpPostBytes(String urlStr, byte[] body) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setConnectTimeout(5000);
+        conn.setReadTimeout(120000);
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setFixedLengthStreamingMode(body.length);
+        conn.setRequestProperty("Content-Type", "application/octet-stream");
+        try {
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(body);
+            }
+            int code = conn.getResponseCode();
+            InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            if (in != null) {
+                try (InputStream s = in) {
+                    byte[] b = new byte[8192];
+                    int n;
+                    while ((n = s.read(b)) != -1) buf.write(b, 0, n);
+                }
+            }
+            String text = new String(buf.toByteArray(), StandardCharsets.UTF_8);
+            if (code >= 400 && text.trim().isEmpty()) throw new Exception("HTTP " + code);
+            return text;
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     private void refreshUi() {
         boolean running = ServerRuntime.isRunning();
         toggleBtn.setText(running ? "⏹ Остановить сервер" : "▶ Запустить сервер");
@@ -597,6 +762,7 @@ public class MainActivity extends Activity {
             addressesText.setText(sb.toString());
             adminBtn.setEnabled(true);
             roomStartBtn.setEnabled(true);
+            if (docxBtn != null) docxBtn.setEnabled(true);
 
             if (!joinUrl.equals(lastQrKey)) {
                 lastQrKey = joinUrl;
@@ -608,6 +774,7 @@ public class MainActivity extends Activity {
             addressesText.setText("");
             adminBtn.setEnabled(false);
             roomStartBtn.setEnabled(false);
+            if (docxBtn != null) docxBtn.setEnabled(false);
             qrImage.setVisibility(View.GONE);
             qrImage.setImageBitmap(null);
             lastQrKey = "";

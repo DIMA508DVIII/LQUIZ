@@ -122,6 +122,18 @@ npx tsx scripts/convert_doc2json_ts.mjs "/mnt/g/4GK/SBR-4.docx" \
 - Тест — `scripts/test_docx_parse.mjs` (синтетические DOCX + прогон по
   `/mnt/g/4GK`, если каталог есть), входит в `npm run check`.
 
+## Импорт через админку (`POST /admin/import-docx`)
+
+- Кнопка «📄 Импорт пакета из DOCX» в `/dashboard` (и в Android `AdminActivity`):
+  выбираешь `.docx`, сервер разбирает его `docx_parse.ts`, сохраняет картинки в
+  `qstns/qsns_pics` и импортирует пакет с заменой (`importQuestionsFromFiles(..., { replace: true })`).
+- API: `POST /admin/import-docx?admin_token=…&filename=SBR-4.docx[&package=SBR_4]`,
+  тело — сырые байты файла (`Content-Type: application/octet-stream`, лимит 50 МБ).
+  Id пакета: из `package` или транслитерируется из имени файла (`Беларускае люстэрка 1.docx`
+  → `BELARUSKAE_LYUSTERKA_1`). `400` — не DOCX/неверный id, `422` — вопросов не найдено.
+- После импорта пакет виден в списке «Пакет» в `/dashboard`; повторная загрузка с тем же
+  id заменяет вопросы пакета. Проверка — `scripts/test_docx_import.mjs` (юнит + HTTP).
+
 ## Ограничения
 
 - Только `.docx` (не бинарный `.doc`): старый Word-формат нужно сначала

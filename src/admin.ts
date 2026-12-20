@@ -16,6 +16,7 @@ import { RateLimiter, rateLimitKey } from './rate_limit.js';
 import * as dbAnswers from './db_answers.js';
 import { snapshotMetrics, renderPrometheusMetrics } from './metrics.js';
 import * as sessions from './sessions.js';
+import { importDocxBuffer } from './docx_import.js';
 
 // -----------------------------------------------------------------
 //  Хелперы
@@ -115,6 +116,18 @@ export function registerAdminRoutes(
     done();
   };
 
+  // Импорт DOCX: тело запроса — сырые байты файла (см. POST /admin/import-docx).
+  const DOCX_BODY_LIMIT = 50 * 1024 * 1024;
+  fastify.addContentTypeParser(
+    [
+      'application/octet-stream',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/zip',
+    ],
+    { parseAs: 'buffer', bodyLimit: DOCX_BODY_LIMIT },
+    (_request, body, done) => done(null, body)
+  );
+
   // --- Health check (без авторизации) ---
   fastify.get('/status', (request, reply) => {
     return reply.send({
@@ -187,6 +200,49 @@ export function registerAdminRoutes(
       const stopped = gameManager.stopRoom(gameId);
       if (!stopped) return reply.code(404).send({ ok: false, error: 'room not found' });
       return reply.send({ ok: true, gameId });
+    }
+  );
+
+  // --- Импорт DOCX-пакета в банк (кнопка в /dashboard и будущая кнопка в APK) ---
+  fastify.post(
+    '/admin/import-docx',
+    { preHandler: [guard(writeLimiter, 'write'), requireAdmin], bodyLimit: DOCX_BODY_LIMIT, logLevel: 'warn' },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const query = (request.query ?? {}) as Record<string, string | undefined>;
+      const body = request.body;
+      if (!Buffer.isBuffer(body) || body.length === 0) {
+        return reply
+          .code(400)
+          .send({ ok: false, error: 'ожидалось тело .docx (Content-Type: application/octet-stream)' });
+      }
+      const headerName = request.headers['x-filename'];
+      const filename = String(
+        query.filename || (Array.isArray(headerName) ? headerName[0] : headerName || '') || 'package.docx'
+      );
+      try {
+        const result = importDocxBuffer(body, filename, { packageId: query.package || query.packageId });
+        if (!result.ok) {
+          request.log.warn(
+            { packageId: result.packageId, filename: result.filename, warnings: result.warnings },
+            '[DOCX] импорт не удался'
+          );
+          return reply.code(422).send(result);
+        }
+        request.log.info(
+          {
+            packageId: result.packageId,
+            questions: result.questions,
+            inserted: result.stats?.inserted,
+            media: result.media,
+          },
+          '[DOCX] пакет импортирован'
+        );
+        return reply.send(result);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        request.log.warn({ err }, '[DOCX] ошибка разбора/импорта');
+        return reply.code(400).send({ ok: false, error: message });
+      }
     }
   );
 
@@ -607,6 +663,16 @@ function renderAuditPanel(data: PanelData): string {
 </div>
 
 <div class="card">
+  <h2>📄 Импорт пакета из DOCX</h2>
+  <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+    <input type="file" id="docxFile" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+    <input id="docxPackage" placeholder="ID пакета (необязательно)" style="padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; width:220px;">
+    <button onclick="importDocx()">📥 Импортировать DOCX</button>
+  </div>
+  <p id="docxStatus" class="muted" style="margin:10px 0 0;">Файл .docx с телефона или компьютера. ID пакета по умолчанию берётся из имени файла; если такой пакет уже есть, его вопросы заменяются.</p>
+</div>
+
+<div class="card">
   <h2>📱 Подключение игроков</h2>
   <div class="row">
     <div>
@@ -732,10 +798,54 @@ function toggleCorrect(checkbox) {
     });
 }
 
+function importDocx() {
+  const input = document.getElementById('docxFile');
+  const file = input && input.files && input.files[0];
+  const status = document.getElementById('docxStatus');
+  if (!file) { alert('Выберите файл .docx'); return; }
+  if (!/\\.docx$/i.test(file.name)) { alert('Нужен файл .docx (старый бинарный .doc не поддерживается)'); return; }
+  const pkgInput = document.getElementById('docxPackage');
+  const pkg = ((pkgInput && pkgInput.value) || '').trim();
+  if (status) status.textContent = 'Загрузка и разбор файла…';
+  busy = true;
+  let url = '/admin/import-docx?admin_token=' + encodeURIComponent(ADMIN_TOKEN) +
+    '&filename=' + encodeURIComponent(file.name);
+  if (pkg) url += '&package=' + encodeURIComponent(pkg);
+  fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: file
+  })
+    .then(res => res.json().then(data => ({ status: res.status, data })))
+    .then(({ status: code, data }) => {
+      busy = false;
+      if (!data.ok) {
+        const msg = (data.error || ('HTTP ' + code)) +
+          (data.warnings && data.warnings.length ? '\\n' + data.warnings.join('\\n') : '');
+        if (status) status.textContent = 'Ошибка: ' + msg;
+        alert('Ошибка импорта: ' + msg);
+        return;
+      }
+      const total = (data.stats ? (data.stats.inserted + data.stats.alreadyPresent) : data.questions);
+      if (status) {
+        status.textContent = 'Готово: пакет ' + data.packageId + ' — ' + total +
+          ' вопросов (новых ' + (data.stats ? data.stats.inserted : data.questions) +
+          ', картинок ' + data.media + ')';
+      }
+      setTimeout(() => {
+        location.href = '/dashboard?admin_token=' + encodeURIComponent(ADMIN_TOKEN) +
+          '&package=' + encodeURIComponent(data.packageId);
+      }, 1200);
+    })
+    .catch(() => { busy = false; if (status) status.textContent = 'Ошибка сети'; alert('Ошибка сети'); });
+}
+
 setInterval(() => {
   if (busy) return;
   const el = document.activeElement;
   if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return;
+  const fileInput = document.getElementById('docxFile');
+  if (fileInput && fileInput.files && fileInput.files.length) return;
   location.reload();
 }, 5000);
 </script>

@@ -13,6 +13,7 @@ import { normalizeText, questionKey } from './question_key.js';
 import { extractInlineMedia } from './media_url.js';
 import { classifyHintEcho } from './hint_echo.js';
 import { mainAnswerFrom, zachetFromAnswer } from './answer_clean.js';
+import { ensureSessionTables } from './session_schema.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -228,7 +229,7 @@ export function closeInstance(): void {
 // Версия схемы БД. Растёт вместе с миграциями; база помнит свою версию в
 // PRAGMA user_version, а журнал применённых шагов лежит в schema_migrations.
 // Правило: шаг с версией N выполняется ровно один раз и переводит схему N-1 → N.
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 interface SchemaStep {
   version: number;
@@ -291,6 +292,13 @@ const SCHEMA_STEPS: SchemaStep[] = [
     name: 'ответы банка: хвостовое «Зачёт:» в accepted_answers, чистка пунктуации',
     run: () => {
       normalizeBankAnswers();
+    },
+  },
+  {
+    version: 7,
+    name: 'история партий: game_sessions, game_session_questions, game_answers, session_history + вьюхи',
+    run: () => {
+      ensureSessionTables(getInstance());
     },
   },
 ];

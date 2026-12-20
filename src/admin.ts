@@ -15,6 +15,7 @@ import QRCode from 'qrcode';
 import { RateLimiter, rateLimitKey } from './rate_limit.js';
 import * as dbAnswers from './db_answers.js';
 import { snapshotMetrics } from './metrics.js';
+import * as sessions from './sessions.js';
 
 // -----------------------------------------------------------------
 //  Хелперы
@@ -301,6 +302,42 @@ export function registerAdminRoutes(
 
       const leaderboard = dbAnswers.recomputeLeaderboard(gameId, config.POINTS_PER_CORRECT);
       return reply.send({ success: true, leaderboard });
+    }
+  );
+
+  // --- История партий: список завершённых/остановленных сессий ---
+  fastify.get(
+    '/admin/sessions',
+    { preHandler: [guard(panelLimiter, 'panel'), requireAdmin], logLevel: 'warn' },
+    (request, reply) => {
+      const query = (request.query ?? {}) as Record<string, string | undefined>;
+      const limit = Math.min(parsePositiveInt(query.limit, 50) || 50, 200);
+      const offset = parsePositiveInt(query.offset, 0);
+      const gameId = String(query.gameId ?? '').trim();
+      return reply.send({
+        sessions: sessions.listSessionHistory(limit, offset, gameId || undefined),
+        total: sessions.countSessionHistory(gameId || undefined),
+        limit,
+        offset,
+      });
+    }
+  );
+
+  // --- Одна партия: снимок вопросов, ответы, лидерборд ---
+  fastify.get(
+    '/admin/session/:id',
+    { preHandler: [guard(panelLimiter, 'panel'), requireAdmin], logLevel: 'warn' },
+    (request, reply) => {
+      const id = String((request.params as { id?: string }).id ?? '').trim();
+      if (!id) return reply.code(400).send({ error: 'session id is required' });
+      const session = sessions.getSessionHistory(id);
+      if (!session) return reply.code(404).send({ error: 'session not found' });
+      return reply.send({
+        session,
+        questions: sessions.getSessionQuestions(id),
+        answers: sessions.getSessionAnswers(id),
+        leaderboard: sessions.getSessionLeaderboard(id),
+      });
     }
   );
 

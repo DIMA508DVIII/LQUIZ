@@ -154,6 +154,8 @@ DELETE FROM answer_suggestions WHERE question_key = :key;
 | POST | `/admin/toggle-correct` | Admin | Manually mark answer correct/incorrect |
 | GET | `/admin/answers` | Admin | Live audit panel (тот же рендер, что `/dashboard`) |
 | GET | `/admin/questions-arch` | Admin | Архив: свежая комната сверху, внутри по номеру показа; `?gameId=`, `limit`, `offset` |
+| GET | `/admin/sessions` | Admin | История партий (`v_session_history`): `?gameId=`, `limit`, `offset` |
+| GET | `/admin/session/:id` | Admin | Снимок партии: вопросы, ответы, лидерборд |
 
 ### Admin Auth
 
@@ -406,6 +408,35 @@ UPDATE question_bank SET answer = '...' WHERE question_key = 'q_...';
 полузнакомую схему. Добавляя миграцию, увеличьте `SCHEMA_VERSION` и добавьте шаг
 в `SCHEMA_STEPS` — не правьте старый шаг, иначе базы разойдутся.
 
+Текущая `SCHEMA_VERSION = 7`; шаг 7 — слой истории партий.
+
+## История партий (схема v7)
+
+`src/session_schema.ts` (таблицы/вьюхи) + `src/sessions.ts` (API). Отдельный слой,
+не ломающий `questions` / `match_answers` / `leaderboard`:
+
+- `game_sessions` — одна строка на партию: `session_id` (`${gameId}-${YYYYMMDDTHHMMSS}-${4hex}`),
+  `game_id`, `package_id`, `status` (`RUNNING|PAUSED|FINISHED|ABORTED`), `started_at`/`finished_at`,
+  `total_questions`, `points_per_correct`, `config_json` (без `ADMIN_TOKEN`).
+- `game_session_questions` — снимок колоды на старте: `slot_index`, `question_key`, текст,
+  ответ, комментарий, пакет, `asked_at`/`ended_at`, `answers_count`/`correct_count`. Снимок
+  нужен, чтобы JSON-режим и правки банка не меняли прошлое.
+- `game_answers` — ответы партии (`session_id`, `slot_index`, `question_key`, `team_id`,
+  `team_answer`, `is_correct`, `is_on_time`); правило перезаписи то же, что у `match_answers`:
+  опоздавший не затирает вовремя данный.
+- `session_history` — одна краткая строка на партию при `finalizeSession` (`GAME_OVER` →
+  `FINISHED`, остановка/GC/выход → `ABORTED`): длительность, вопросы, команды, ответы, верные,
+  процент, топ-команда/счёт.
+- Вьюхи: `v_session_questions`, `v_session_leaderboard` (очки = `SUM(is_correct) * points_per_correct`),
+  `v_session_history` (с `correct_pct`). Чтение — `GET /admin/sessions` и `GET /admin/session/:id`.
+
+`GameManager` создаёт сессию в `startGame` (повторный старт закрывает прошлую как `ABORTED`),
+отмечает `markSessionAsked` в `nextQuestion`, пишет ответ в `handleAnswer`, обновляет зачёт
+в скоринге, закрывает вопрос в `endQuestion` и финализирует в `finishGame`. Старый
+`questions_arch` остаётся «последней партией комнаты» для страницы архива; история
+переигровок комнаты теперь сохраняется в `game_sessions`/`session_history`. Проверка —
+`scripts/test_sessions.mjs` (юнит + HTTP после смоука).
+
 ## Лимит частоты на админке
 
 `src/rate_limit.ts` — счётчик с фиксированным окном в памяти процесса (внешний
@@ -441,6 +472,9 @@ improved/
 │   ├── types.ts              # TypeScript definitions
 │   ├── db.ts                 # DB schema + question helpers
 │   ├── db_answers.ts         # Answers + leaderboard helpers
+│   ├── session_schema.ts     # Схема v7: game_sessions/game_answers/session_history + вьюхи
+│   ├── sessions.ts           # История партий: createGameSession, ответы, finalizeSession
+│   ├── metrics.ts            # Счётчики /status.metrics
 │   ├── game.ts               # Game loop logic
 │   ├── poll.ts               # Длинный опрос: GET /poll + POST /ready|/answer|/start
 │   ├── poll_broker.ts        # Журнал событий комнаты (курсор, буфер, ожидающие)
@@ -450,6 +484,8 @@ improved/
 │   └── questions.json        # Question bank
 ├── scripts/
 │   ├── smoke.mjs             # Смоук-тест по длинному опросу
+│   ├── test_sessions.mjs     # История партий (юнит + HTTP)
+│   ├── test_metrics.mjs      # Метрики /status и [EVENT]
 │   └── convert_doc2json.py   # DOCX → JSON вопросов (Balkan-2 и др.), см. docs/CONVERTER.md
 ├── docs/
 │   ├── ARCHITECTURE.md     # This file
@@ -473,7 +509,7 @@ improved/
 |-------|------|-------------|
 | Пакет вопросов с пустыми ответами | корневой `src/questions.json` | 21 из 36 вопросов без `answer` — скоринг по ним не сработает; в `improved/src/questions.json` лежит копия `src/questions_MC.json` (36 вопросов, все с ответами) |
 | Векторные размерности | `src/*.py` | `VECTOR_DIM = 1024` (исправлено; строка 768 в `smart_import.py` закомментирована) |
-| Повторный запуск комнаты | `questions_arch` | Ключ `(game_id, question_no)`: новая игра с тем же `GAME_ID` перезаписывает архив этой комнаты — история прошлых прогонов той же комнаты не сохраняется. Разные комнаты не конфликтуют |
+| Повторный запуск комнаты | `questions_arch` | Архив по-прежнему хранит последнюю партию комнаты (ключ `game_id`+`question_no`), но история партий теперь не теряется: схема v7 (`game_sessions`, `game_session_questions`, `game_answers`, `session_history`, вьюхи) пишет каждую партию со своим `session_id`; `/admin/sessions`, `/admin/session/:id` |
 ---
 
 # Часть II. LQUIZ — Architecture & Technical Design (весь проект)

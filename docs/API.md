@@ -26,7 +26,7 @@ Token is passed as CLI arg `[8]` or `ADMIN_TOKEN` env var. Case-insensitive matc
 
 | Группа | Endpoints | Лимит |
 |---|---|---|
-| Панели | `GET /dashboard`, `/admin/answers`, `/admin/questions-arch`, `/admin/questions-bank` | 60 запросов/мин на IP |
+| Панели | `GET /dashboard`, `/admin/answers`, `/admin/questions-arch`, `/admin/questions-bank`, `/admin/sessions`, `/admin/session/:id` | 60 запросов/мин на IP |
 | Мутации | `POST /admin/start-game`, `/admin/toggle-correct`, `/admin/set-answer`, `/admin/accept-hint` | 10 запросов/мин на IP |
 
 При исчерпании:
@@ -340,6 +340,48 @@ Auth: **Required**. Только чтение: страница показыва
 | `Подсказка ИИ` | `answer_suggestions.answer` + `confidence`; это ПРЕДЛОЖЕНИЕ модели (~13% точности), а не ответ банка. Бейдж «маска из вопроса» / «обрывок» / «слово из вопроса» — `echo_reason` |
 | `Действие` | кнопки «Принять» (подсказка модели) и «Записать» (свой ответ) |
 
+### Session History
+
+```http
+GET /admin/sessions?admin_token=YOUR_TOKEN&limit=50&offset=0&gameId=GM1
+GET /admin/session/GM1-20261220T071821-a1b2?admin_token=YOUR_TOKEN
+```
+
+Auth: **Required**. История партий (схема v7): каждая партия комнаты получает свой
+`session_id` и остаётся в `session_history` даже после переигровки комнаты.
+
+`GET /admin/sessions` — список из `v_session_history` (свежие сверху; фильтр `gameId`,
+`limit` до 200, `offset`):
+
+```json
+{
+  "sessions": [{
+    "session_id": "GM1-20261220T071821-a1b2",
+    "game_id": "GM1",
+    "package_id": "BALKAN_2",
+    "started_at": "2026-12-20 07:18:21",
+    "finished_at": "2026-12-20 07:20:05",
+    "duration_ms": 104000,
+    "questions_total": 36,
+    "questions_asked": 36,
+    "teams_total": 2,
+    "answers_total": 40,
+    "correct_total": 12,
+    "correct_pct": 30,
+    "top_team": "TeamA",
+    "top_score": 70,
+    "status": "FINISHED"
+  }],
+  "total": 1,
+  "limit": 50,
+  "offset": 0
+}
+```
+
+`GET /admin/session/:id` — снимок партии: `session`, `questions` (из `v_session_questions`:
+ключ, текст, ответ, комментарий, `asked_at`/`ended_at`, счётчики слота), `answers`
+(из `game_answers`) и `leaderboard` (из `v_session_leaderboard`). Неизвестный id → `404`.
+
 ---
 
 ### Accept Answer Hint
@@ -639,6 +681,14 @@ async function submitAnswer(answer, questionId) {
 ---
 
 ## Changelog
+
+### 2026-12-19 — история партий (схема v7) и уборка
+
+- Схема **v7**: `game_sessions`, `game_session_questions` (снимок `question_key` + текста/ответа/комментария), `game_answers`, `session_history`; вьюхи `v_session_questions`, `v_session_leaderboard`, `v_session_history`. Каждая партия комнаты получает свой `session_id` (`${gameId}-${YYYYMMDDTHHMMSS}-${4hex}`), переигровка комнаты больше не стирает историю прошлых партий; `questions_arch` по-прежнему обновляется как «последняя партия комнаты».
+- `GameManager`: старт → `createGameSession`, показ вопроса → `markSessionAsked`, ответ → `saveSessionAnswer` (то же правило, что у `match_answers`: опоздавший не затирает вовремя данный), конец раунда → `markSessionEnded`, скоринг → `updateSessionAnswerCorrectness`, `GAME_OVER` → `finalizeSession('FINISHED')`, остановка/GC/выход → `ABORTED`; повторная финализация идемпотентна.
+- Админка: `GET /admin/sessions` (список из `v_session_history`, `?gameId=&limit=&offset=`), `GET /admin/session/:id` (`session`, `questions`, `answers`, `leaderboard`); в `/admin/rooms` у комнаты появился `sessionId`.
+- Проверки: `scripts/test_sessions.mjs` (юнит на временной БД + HTTP после смоука) в `npm run check`; рабочая БД мигрирована v6 → v7 с бэкапом.
+- Уборка: 5 старых неиспользуемых медиафайлов `BALKAN_2` перенесены в бэкап; `convert_balkan.py` (корень) удалён из репозитория (заменён `convert_doc2json.py`); `qstns`-рабочие материалы добавлены в `.gitignore`; в `KNOWN_ISSUES`/`BACKLOG` обновлены устаревшие числа банка (3454/425/3029, подсказки 2143/1617).
 
 ### 2026-12-19 — `/status.metrics` и события игры в логе
 

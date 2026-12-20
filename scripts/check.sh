@@ -70,6 +70,9 @@ if npx tsx scripts/test_rooms.mjs; then :; else bad "комнаты: списо�
 step "метрики (юнит)"
 if npx tsx scripts/test_metrics.mjs; then :; else bad "метрики: счётчики запросов/429/ошибок/событий"; fi
 
+step "история партий (юнит)"
+if npx tsx scripts/test_sessions.mjs; then :; else bad "история партий: таблицы/счётчики/идемпотентность"; fi
+
 # Бот как параметр сервера (BOT=1) перед стартом зовёт `bot.mjs --check`.
 # Проверяем оба исхода без модели: есть/нет — код выхода 0/3.
 step "бот: проверка модели (--check)"
@@ -141,6 +144,13 @@ if ADMIN_TOKEN="$ADMIN_TOKEN" DB_FILE="$TMP_DB" node scripts/smoke.mjs "$PORT" "
 else
   bad "смоук упал"
   tail -15 /tmp/lquiz_check_server.log
+fi
+
+step "история партий (HTTP)"
+if npx tsx scripts/test_sessions.mjs --http "$PORT" "$ADMIN_TOKEN"; then
+  ok "история партий: /admin/sessions и состав партии после смоука"
+else
+  bad "история партий: /admin/sessions или состав партии"
 fi
 
 # --- 6. лимиты частоты ----------------------------------------------

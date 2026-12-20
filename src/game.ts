@@ -16,6 +16,7 @@ import {
   recordQuestionShown,
   recordRoomStopped,
 } from './metrics.js';
+import * as sessions from './sessions.js';
 import type { GameConfig, DBQuestion, LeaderboardEntry, MatchAnswer } from './types.js';
 
 export type BroadcastFn = (gameId: string, message: Record<string, unknown>) => void;
@@ -84,6 +85,8 @@ interface Room {
   packageId: string | null;
   /** момент конца текущего вопроса (ms) — из него считается остаток раунда */
   questionDeadline: number | null;
+  /** id текущей/последней партии в слое истории (game_sessions) */
+  sessionId: string | null;
 }
 
 function emptyRoom(): Room {
@@ -100,6 +103,7 @@ function emptyRoom(): Room {
     startedAt: null,
     packageId: null,
     questionDeadline: null,
+    sessionId: null,
   };
 }
 
@@ -133,6 +137,8 @@ export interface RoomSummary {
   startedAt: number | null;
   packageId: string | null;
   lastActivityAt: number;
+  /** id партии в истории (game_sessions); null — игра не запускалась */
+  sessionId: string | null;
 }
 
 // Короткая цитата для лога: длинные тексты не нужны в журнале.
@@ -278,13 +284,57 @@ export class GameManager {
 
     room.state = 'QUESTION';
     this.leaderboard(gameId); // обнуляем/пересчитываем очки перед стартом
+
+    // Новая партия — новая строка в истории; прошлую (если её остановили
+    // повторным стартом) закрываем как ABORTED, не затирая.
+    if (room.sessionId) {
+      try {
+        sessions.finalizeSession(room.sessionId, 'ABORTED');
+      } catch (err) {
+        console.error(`[SESSION] ${gameId}: не удалось закрыть прошлую сессию: ${(err as Error).message}`);
+      }
+    }
+    try {
+      room.sessionId = sessions.createGameSession({
+        gameId,
+        packageId,
+        totalQuestions: room.questions.length,
+        pointsPerCorrect: this.config.POINTS_PER_CORRECT,
+        config: {
+          TOTAL_QUESTIONS: this.config.TOTAL_QUESTIONS,
+          ROUND_TIME_MS: this.config.ROUND_TIME_MS,
+          COOLDOWN_TIME_MS: this.config.COOLDOWN_TIME_MS,
+          PAUSE_AFTER_QUESTIONS: this.config.PAUSE_AFTER_QUESTIONS,
+          PAUSE_DURATION_MS: this.config.PAUSE_DURATION_MS,
+          ENDING_MS: this.config.ENDING_MS,
+          POINTS_PER_CORRECT: this.config.POINTS_PER_CORRECT,
+        },
+        questions: room.questions.map((q, index) => ({
+          slotIndex: index + 1,
+          text: q.question_text,
+          answer: q.correct_answer_id,
+          comment: q.comment,
+          packageId: q.package_id,
+        })),
+      });
+    } catch (err) {
+      room.sessionId = null;
+      console.error(`[SESSION] ${gameId}: не удалось создать сессию: ${(err as Error).message}`);
+    }
+
     console.log(
       `[GAME] ${gameId}: старт — вопросов ${room.questions.length}` +
         `${packageId ? `, пакет ${packageId}` : ''}, раунд ${Math.round(this.config.ROUND_TIME_MS / 1000)} с, ` +
-        `очков за верный ${this.config.POINTS_PER_CORRECT}`
+        `очков за верный ${this.config.POINTS_PER_CORRECT}` +
+        `${room.sessionId ? `, сессия ${room.sessionId}` : ''}`
     );
     recordGameStarted();
-    logEvent('GAME_STARTED', { gameId, questions: room.questions.length, packageId });
+    logEvent('GAME_STARTED', {
+      gameId,
+      questions: room.questions.length,
+      packageId,
+      sessionId: room.sessionId,
+    });
     this.nextQuestion(gameId, room);
     return { ok: true, questions: room.questions.length, packageId };
   }
@@ -335,6 +385,17 @@ export class GameManager {
       team_answer: answerText,
       is_on_time: onTime,
     });
+    try {
+      sessions.saveSessionAnswer(
+        room.sessionId,
+        room.currentIndex + 1,
+        teamId,
+        answerText,
+        onTime
+      );
+    } catch (err) {
+      console.error(`[SESSION] ${gameId}: не удалось сохранить ответ в историю: ${(err as Error).message}`);
+    }
     console.log(
       `[ANSWER] ${gameId}: Q${question.question_id} ${teamId} «${brief(answerText, 60)}» ` +
         `${onTime ? 'вовремя' : 'опоздал — очков не будет'}`
@@ -353,6 +414,14 @@ export class GameManager {
   stopGame(gameId: string): void {
     const room = this.getRoom(gameId);
     this.clearTimers(room);
+    if (room.sessionId) {
+      try {
+        sessions.finalizeSession(room.sessionId, 'ABORTED');
+      } catch (err) {
+        console.error(`[SESSION] ${gameId}: не удалось закрыть сессию при остановке: ${(err as Error).message}`);
+      }
+      room.sessionId = null;
+    }
     room.state = 'IDLE';
     room.currentIndex = -1;
     console.log(`[GAME] ${gameId}: игра остановлена (было вопросов ${room.questions.length})`);
@@ -380,6 +449,7 @@ export class GameManager {
         startedAt: room.startedAt,
         packageId: room.packageId,
         lastActivityAt: room.lastActivityAt,
+        sessionId: room.sessionId,
       }))
       .sort((a, b) => {
         const diff = Number(isActive(b.state)) - Number(isActive(a.state));
@@ -398,6 +468,13 @@ export class GameManager {
     const room = this.rooms.get(gameId);
     if (!room) return false;
 
+    if (room.sessionId) {
+      try {
+        sessions.finalizeSession(room.sessionId, 'ABORTED');
+      } catch (err) {
+        console.error(`[SESSION] ${gameId}: не удалось закрыть сессию комнаты: ${(err as Error).message}`);
+      }
+    }
     this.clearTimers(room);
     room.state = 'IDLE';
     room.questions = [];
@@ -406,6 +483,7 @@ export class GameManager {
     room.questionDeadline = null;
     room.startedAt = null;
     room.packageId = null;
+    room.sessionId = null;
     this.rooms.delete(gameId);
 
     console.log(`[ROOM] ${gameId}: остановлена — ${reason}`);
@@ -448,6 +526,14 @@ export class GameManager {
         // останавливаем, а не держим таймеры до конца колоды.
         if (idleFor < abandonMs) continue;
         this.clearTimers(room);
+        if (room.sessionId) {
+          try {
+            sessions.finalizeSession(room.sessionId, 'ABORTED');
+          } catch (err) {
+            console.error(`[SESSION] ${gameId}: не удалось закрыть брошенную сессию: ${(err as Error).message}`);
+          }
+          room.sessionId = null;
+        }
         this.rooms.delete(gameId);
         dropped += 1;
         this.broadcast(gameId, {
@@ -464,6 +550,14 @@ export class GameManager {
       }
 
       // Пустая/отработавшая комната без игроков: выгружаем сразу.
+      if (room.sessionId) {
+        try {
+          sessions.finalizeSession(room.sessionId, 'ABORTED');
+        } catch (err) {
+          console.error(`[SESSION] ${gameId}: не удалось закрыть сессию при выгрузке: ${(err as Error).message}`);
+        }
+        room.sessionId = null;
+      }
       this.clearTimers(room);
       this.rooms.delete(gameId);
       dropped += 1;
@@ -487,7 +581,17 @@ export class GameManager {
 
   /** Жёсткая очистка перед выходом: снимаем все таймеры, чтобы процесс завершился. */
   disposeAll(): void {
-    for (const room of this.rooms.values()) this.clearTimers(room);
+    for (const [gameId, room] of this.rooms) {
+      this.clearTimers(room);
+      if (room.sessionId) {
+        try {
+          sessions.finalizeSession(room.sessionId, 'ABORTED');
+        } catch (err) {
+          console.error(`[SESSION] ${gameId}: не удалось закрыть сессию при выходе: ${(err as Error).message}`);
+        }
+        room.sessionId = null;
+      }
+    }
     this.rooms.clear();
   }
 
@@ -524,6 +628,7 @@ export class GameManager {
         `(id ${question.question_id}) «${brief(question.question_text)}»`
     );
     recordQuestionShown();
+    sessions.markSessionAsked(room.sessionId, room.currentIndex + 1);
     logEvent('NEW_QUESTION', {
       gameId,
       questionId: question.question_id,
@@ -558,6 +663,11 @@ export class GameManager {
       questionId: question.question_id,
       answer: brief(question.correct_answer_id, 60),
     });
+    try {
+      sessions.markSessionEnded(room.sessionId, room.currentIndex + 1);
+    } catch (err) {
+      console.error(`[SESSION] ${gameId}: не удалось отметить конец вопроса: ${(err as Error).message}`);
+    }
 
     this.arm(
       room,
@@ -584,6 +694,11 @@ export class GameManager {
         question.rejected_answers
       );
       dbAnswers.updateAnswerCorrectness(gameId, question.question_id, answer.team_id, isCorrect);
+      try {
+        sessions.updateSessionAnswerCorrectness(room.sessionId, room.currentIndex + 1, answer.team_id, isCorrect);
+      } catch (err) {
+        console.error(`[SESSION] ${gameId}: не удалось обновить зачёт в истории: ${(err as Error).message}`);
+      }
       console.log(
         `[SCORE] ${gameId}: Q${question.question_id} ${answer.team_id} — ` +
           `${isCorrect ? 'верно' : 'неверно'} «${brief(answer.team_answer, 40)}»`
@@ -620,6 +735,7 @@ export class GameManager {
 
   private pause(gameId: string, room: Room, answeredCount: number): void {
     room.state = 'PAUSED';
+    sessions.setSessionStatus(room.sessionId, 'PAUSED');
     this.broadcast(gameId, {
       type: 'GAME_PAUSED',
       reason: `Pause after question ${answeredCount}`,
@@ -638,6 +754,7 @@ export class GameManager {
     });
 
     this.arm(room, 'pauseTimer', this.config.PAUSE_DURATION_MS, () => {
+      sessions.setSessionStatus(room.sessionId, 'RUNNING');
       this.broadcast(gameId, {
         type: 'GAME_RESUMING',
         message: 'Игра продолжается',
@@ -653,6 +770,21 @@ export class GameManager {
     room.state = 'GAME_OVER';
     room.lastActivityAt = Date.now();
     const leaderboard = this.leaderboard(gameId);
+    try {
+      const history = sessions.finalizeSession(room.sessionId, 'FINISHED');
+      if (history) {
+        logEvent('SESSION_FINISHED', {
+          gameId,
+          sessionId: history.session_id,
+          status: history.status,
+          questionsAsked: history.questions_asked,
+          answers: history.answers_total,
+          correct: history.correct_total,
+        });
+      }
+    } catch (err) {
+      console.error(`[SESSION] ${gameId}: не удалось записать историю партии: ${(err as Error).message}`);
+    }
     console.log(
       `[GAME] ${gameId}: конец игры — ` +
         (leaderboard.map((entry) => `${entry.team_id}: ${entry.score}`).join(', ') || 'без ответов')
@@ -662,6 +794,7 @@ export class GameManager {
       gameId,
       teams: leaderboard.length,
       topScore: leaderboard[0]?.score ?? 0,
+      sessionId: room.sessionId,
     });
     this.broadcast(gameId, {
       type: 'GAME_OVER',

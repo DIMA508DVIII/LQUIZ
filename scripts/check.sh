@@ -78,6 +78,9 @@ if npx tsx scripts/test_sessions.mjs; then :; else bad "история парт�
 step "миграции и import_answers (юнит)"
 if npx tsx scripts/test_migrations.mjs; then :; else bad "миграция старой questions_arch / import_answers.py"; fi
 
+step "DOCX-парсер (юнит)"
+if npx tsx scripts/test_docx_parse.mjs; then :; else bad "DOCX-парсер (docx_parse.ts): форматы заголовков/меток, картинки, дубли id"; fi
+
 step "memojson JSON-пакет (юнит)"
 if npx tsx scripts/test_memojson.mjs; then :; else bad "memojson: импорт/замена пакета из JSON"; fi
 

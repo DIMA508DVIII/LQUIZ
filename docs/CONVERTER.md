@@ -101,6 +101,27 @@ python3 scripts/convert_doc2json.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
 кодом 1. Импорт в тестовую БД (`SBR_4`, `MEMEL_1`, `KISL_2022`) — 126 новых,
 126 играбельных, 0 `data:image`.
 
+## TS-порт для Android-хоста (`src/docx_parse.ts`)
+
+Тот же разбор на TypeScript без внешних зависимостей (ZIP — через `node:zlib`,
+XML — лёгким токенайзером), чтобы парсить `.docx` прямо на телефоне в
+host-APK (там встроенный Node.js, Python нет):
+
+```bash
+cd improved
+npx tsx scripts/convert_doc2json_ts.mjs "/mnt/g/4GK/SBR-4.docx" \
+    -o questions_SBR_4.json --media-dir qstns/qsns_pics
+```
+
+- `parseDocx(buffer, { embedImages?, mediaPrefix? })` → `{ questions, warnings,
+  totalBlocks, media }`; `media` — список `{ path, fileName, mime, data }`
+  (файлы пишет вызывающий код).
+- Поведение и JSON совпадают с `convert_doc2json.py`: на 21 пакете из
+  `/mnt/g/4GK` (< 100 КБ) и `Turnir Balkan-2.docx` JSON, предупреждения и
+  байты 10 картинок совпали 1:1; `--embed-images` тоже совпал.
+- Тест — `scripts/test_docx_parse.mjs` (синтетические DOCX + прогон по
+  `/mnt/g/4GK`, если каталог есть), входит в `npm run check`.
+
 ## Ограничения
 
 - Только `.docx` (не бинарный `.doc`): старый Word-формат нужно сначала

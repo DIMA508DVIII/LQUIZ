@@ -57,12 +57,27 @@ V_NS = 'urn:schemas-microsoft-com:vml'
 O_NS = 'urn:schemas-microsoft-com:office:office'
 REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
 
-QUESTION_RE = re.compile(r'^\s*Вопрос\s+(\d+)\s*\.?\s*$')
-SECTION_HEADING_RE = re.compile(r'^\s*(?:Тур\s+\d+|Редактор\b|Тестеры\b)', re.IGNORECASE)
+QUESTION_RE = re.compile(r'^\s*Вопрос\s*№?\s*(\d+)\s*[.:]?\s*(.*)$', re.DOTALL)
+NUMERIC_HEADER_RE = re.compile(r'^\s*(\d+)\s*[.)]\s*(.*)$', re.DOTALL)
+SECTION_HEADING_RE = re.compile(
+    r'^\s*(?:Тур\s+(?:\d+|[а-яё]+)\b|'
+    r'(?:Первый|Второй|Третий|Четвёртый|Четвертый|Пятый|Шестой|Седьмой)\s+тур\b|'
+    r'Редактор[ыа]?\b|Тестер[ыа]?\b)',
+    re.IGNORECASE,
+)
 LABEL_RE = re.compile(
-    r'^\s*(Ответы|Ответ|Зачёт|Зачет|Комментарий|Источники|Источник|Автор)\s*:\s*(.*)$',
+    r'^\s*(Ответы|Ответ|Зачёт|Зачет|Комментарии|Комментарий|Источники|Источник|Авторы|Автор)\s*:\s*(.*)$',
     re.DOTALL,
 )
+# Метка внутри строки абзаца: в Word «Ответ: …» и «Комментарий: …» часто идут
+# в том же абзаце, что и текст вопроса/ответа, через пробел или сразу после точки.
+LABEL_INLINE_RE = re.compile(
+    r'(?:(?<=\s)|(?<=[.!?;]))'
+    r'(?=(?:Ответы|Ответ|Зачёт|Зачет|Комментарии|Комментарий|Источники|Источник|Авторы|Автор)\s*:)'
+)
+URLISH_RE = re.compile(r'^\s*(?:https?://|www\.)', re.IGNORECASE)
+ANSWER_LABELS = ('Ответ', 'Ответы', 'Зачёт', 'Зачет')
+END_LABELS = ('Автор', 'Авторы')
 
 MIME_BY_EXT = {
     '.png': 'image/png',
@@ -197,21 +212,146 @@ def read_docx_paragraphs(docx_path):
         return result
 
 
+def split_label_lines(text):
+    """Режет абзац на логические строки: по переводу строки и по меткам
+    («Ответ:», «Зачёт:», «Комментарий:», «Источник:», «Автор:»), которые в
+    Word нередко стоят в том же абзаце, что и текст вопроса или ответа."""
+    out = []
+    for raw_line in text.split('\n'):
+        line = raw_line.strip()
+        if not line:
+            continue
+        last = 0
+        for m in LABEL_INLINE_RE.finditer(line):
+            pos = m.start()
+            if pos > last:
+                chunk = line[last:pos].strip()
+                if chunk:
+                    out.append(chunk)
+            last = pos
+        chunk = line[last:].strip()
+        if chunk:
+            out.append(chunk)
+    return out
+
+
+def looks_like_question_start(rest):
+    """Отличает «2. Текст вопроса…» от строки источников «2. https://…»."""
+    first = rest.split('\n', 1)[0].strip()
+    if not first:
+        return False
+    if URLISH_RE.match(first) or '://' in first:
+        return False
+    low = first.lower()
+    if low.startswith(('лоав', 'см.', 'см ', 'см:', 't.me/')):
+        return False
+    if low.startswith(('дуплет', 'блиц', 'внимание', '[', '(', 'раздаточный')):
+        return True
+    if len(first) < 25:
+        return False
+    return '?' in first or len(first) >= 55
+
+
+def numeric_header_ok(num, rest, current, last_num, tour_seen):
+    """Можно ли считать абзац «N. …» заголовком вопроса (а не пунктом списка)."""
+    if tour_seen:
+        return True
+    if current is None:
+        return False
+    if current.get('closed'):
+        return False
+    if not current.get('has_answer'):
+        # «1.», «2.» внутри текста вопроса или дуплета — это не новый вопрос.
+        return False
+    if current.get('source_list'):
+        # Идёт нумерованный список источников — его пункты не вопросы.
+        return False
+    if not (num == last_num + 1 or num > last_num):
+        return False
+    if not rest:
+        return True  # «N.» отдельным абзацем — почти всегда заголовок вопроса
+    return looks_like_question_start(rest)
+
+
+def track_section(block, text):
+    """Отмечает у блока наличие ответа/автора по тексту строки."""
+    m = LABEL_RE.match(text)
+    if not m:
+        return
+    label = m.group(1)
+    if label in ANSWER_LABELS:
+        block['has_answer'] = True
+    elif label in END_LABELS:
+        block['finished'] = True
+
+
+def iter_paragraph_lines(paragraphs):
+    """Разбивает абзацы на непустые строки (картинки абзаца — к первой строке):
+    в Word заголовок «Вопрос 33:» нередко стоит в том же абзаце, что и хвост
+    предыдущего вопроса."""
+    for para in paragraphs:
+        lines = [ln.strip() for ln in para['text'].split('\n') if ln.strip()]
+        if not lines:
+            if para['images']:
+                yield {'text': '', 'images': para['images']}
+            continue
+        for idx, line in enumerate(lines):
+            yield {'text': line, 'images': para['images'] if idx == 0 else []}
+
+
 def split_blocks(paragraphs):
-    """Делит абзацы на блоки вопросов; служебные заголовки туров обрывают блок."""
+    """Делит абзацы на блоки вопросов; служебные заголовки туров обрывают блок.
+
+    Заголовок вопроса: «Вопрос N.» / «Вопрос №N.» / «Вопрос N:» (текст вопроса
+    может начинаться в том же абзаце) либо числовая нумерация «N. текст» /
+    «N.». Числовая принимается только после заголовка тура или после вопроса
+    с уже найденным ответом — иначе «1. https://…» в источниках стал бы
+    вопросом.
+    """
     blocks: List[Dict[str, Any]] = []
     current: Optional[Dict[str, Any]] = None
-    for para in paragraphs:
+    last_num = 0
+    tour_seen = False
+    for para in iter_paragraph_lines(paragraphs):
         text = para['text'].strip()
-        m = QUESTION_RE.match(text) if text else None
-        if m:
-            current = {'num': int(m.group(1)), 'items': []}
+
+        num = None
+        rest = ''
+        if text:
+            m = QUESTION_RE.match(text)
+            if m:
+                num = int(m.group(1))
+                rest = m.group(2).strip()
+            else:
+                m = NUMERIC_HEADER_RE.match(text)
+                if m and numeric_header_ok(int(m.group(1)), m.group(2).strip(), current, last_num, tour_seen):
+                    num = int(m.group(1))
+                    rest = m.group(2).strip()
+                elif m and current is not None:
+                    # Отвергнутая строка «N. …» — вероятно, пункт списка источников.
+                    current['source_list'] = True
+        if num is not None:
+            current = {'num': num, 'items': [], 'has_answer': False}
             blocks.append(current)
+            last_num = num
+            tour_seen = False
+            if para['images']:
+                for img in para['images']:
+                    current['items'].append({'type': 'image', 'value': img})
+                current['has_content'] = True
+            for chunk in (split_label_lines(rest) if rest else []):
+                current['items'].append({'type': 'text', 'value': chunk})
+                current['has_content'] = True
+                track_section(current, chunk)
+            continue
+
+        if text and SECTION_HEADING_RE.match(text):
+            tour_seen = True
+            if current is not None:
+                current['closed'] = True
             continue
         if current is None:
             continue
-        if SECTION_HEADING_RE.match(text) and current.get('has_content'):
-            current['closed'] = True
         if current.get('closed'):
             continue
         if para['images']:
@@ -219,8 +359,12 @@ def split_blocks(paragraphs):
                 current['items'].append({'type': 'image', 'value': img})
             current['has_content'] = True
         if text:
-            current['items'].append({'type': 'text', 'value': text})
-            current['has_content'] = True
+            for chunk in split_label_lines(text):
+                current['items'].append({'type': 'text', 'value': chunk})
+                current['has_content'] = True
+                track_section(current, chunk)
+            if not NUMERIC_HEADER_RE.match(text):
+                current['source_list'] = False
     return blocks
 
 
@@ -316,7 +460,7 @@ def parse_question_block(block, media_dir, embed_images, warnings):
                 section = 'answer'
                 accepted_parts.append('Зачёт:' + (' ' + rest if rest else ''))
                 continue
-            if label == 'Комментарий':
+            if label in ('Комментарий', 'Комментарии'):
                 section = 'commentary'
                 if rest:
                     commentary_parts.append(rest)
@@ -371,6 +515,8 @@ def convert(docx_path, media_dir, embed_images=False):
     blocks = split_blocks(paragraphs)
     questions = []
     warnings = []
+    used_ids = set()
+    max_id = 0
     for block in blocks:
         q = parse_question_block(block, media_dir, embed_images, warnings)
         if not q['text']:
@@ -378,7 +524,18 @@ def convert(docx_path, media_dir, embed_images=False):
             continue
         if not q['answer']:
             warnings.append('Вопрос %d: не найден ответ' % q['id'])
+        if q['id'] in used_ids:
+            new_id = max(max_id, max(used_ids)) + 1
+            warnings.append('Вопрос %d: номер уже встречался — присвоен id %d' % (q['id'], new_id))
+            q['id'] = new_id
+        used_ids.add(q['id'])
+        max_id = max(max_id, q['id'])
         questions.append(q)
+    if not blocks:
+        warnings.append(
+            'Не найдено ни одного блока «Вопрос N» или «N.» — проверьте разметку DOCX '
+            '(поддерживаются «Вопрос N.», «Вопрос №N.», «Вопрос N:» и числовая нумерация «N.»)'
+        )
     return questions, warnings, len(blocks)
 
 

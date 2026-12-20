@@ -48,6 +48,7 @@ START → NEW_QUESTION → [30s timer] → ROUND_ENDED → SHOW_CORRECT_ANSWER
 | Method | Endpoint | Auth | Description |
 |--------|----------|------|-------------|
 | GET | `/status` | None | Health check + счётчики вопросов/архива/метрик (`metrics`) |
+| GET | `/metrics` | None | Счётчики в формате Prometheus 0.0.4 (`lquiz_*`) |
 | GET | `/` , `/client.html` | None | Клиент команды (открывает `/quiz`) |
 | GET | `/dashboard` | Admin | Live game state + answers + leaderboard |
 | GET | `/images/*` | None | Static images from `qstns/images/` |
@@ -485,11 +486,14 @@ improved/
 ├── scripts/
 │   ├── smoke.mjs             # Смоук-тест по длинному опросу
 │   ├── test_sessions.mjs     # История партий (юнит + HTTP)
-│   ├── test_metrics.mjs      # Метрики /status и [EVENT]
+│   ├── test_metrics.mjs      # Метрики /status, /metrics и [EVENT]
+│   ├── test_migrations.mjs   # Старая questions_arch + import_answers.py ×2
+│   ├── lquiz.logrotate.example # Пример ротации файла лога
 │   └── convert_doc2json.py   # DOCX → JSON вопросов (Balkan-2 и др.), см. docs/CONVERTER.md
 ├── docs/
 │   ├── ARCHITECTURE.md     # This file
 │   ├── API.md              # REST API reference
+│   ├── MONITORING.md       # Prometheus, алерты, ротация логов
 │   └── CONVERTER.md        # Конвертер DOCX → JSON (convert_doc2json.py)
 ├── .env.example            # Environment template
 ├── package.json            # Dependencies

@@ -1,0 +1,14 @@
+# Пример logrotate для LQUIZ: сервер пишет в stdout, поэтому его перенаправляют
+# в файл (например: node dist/index.js >> /var/log/lquiz/server.log 2>&1).
+# copytruncate обязателен: процесс продолжает писать в тот же дескриптор,
+# перезапуск сервера не нужен.
+/var/log/lquiz/server.log {
+    daily
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    create 0640 root root
+}

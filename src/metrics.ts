@@ -169,3 +169,53 @@ export function resetMetrics(now: number = Date.now()): void {
   answersWrong = 0;
   roomStops = 0;
 }
+
+function promEscape(value: string): string {
+  return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
+}
+
+/**
+ * Текст формата Prometheus (0.0.4) для внешнего скрейпа `/metrics`.
+ * Чистая функция от снимка — проверяется в scripts/test_metrics.mjs.
+ */
+export function renderPrometheusMetrics(s: StatusMetrics = snapshotMetrics()): string {
+  const lines: string[] = [];
+  const metric = (name: string, type: 'counter' | 'gauge', help: string, samples: Array<[string, number]>) => {
+    lines.push(`# HELP ${name} ${help}`);
+    lines.push(`# TYPE ${name} ${type}`);
+    for (const [labels, value] of samples) {
+      lines.push(`${name}${labels} ${Number.isFinite(value) ? value : 0}`);
+    }
+  };
+  const startSec = Date.parse(s.startedAt) / 1000;
+  metric('lquiz_up', 'gauge', '1 if the LQUIZ server is responding', [['', 1]]);
+  metric('lquiz_start_time_seconds', 'gauge', 'Unix timestamp when process metrics started', [
+    ['', Number.isFinite(startSec) ? startSec : 0],
+  ]);
+  metric('lquiz_uptime_seconds', 'gauge', 'Seconds since process metrics started', [['', s.uptimeSec]]);
+  metric('lquiz_requests_total', 'counter', 'Total HTTP responses', [['', s.requests.total]]);
+  for (const [code, n] of Object.entries(s.requests.byStatus)) {
+    metric('lquiz_requests_by_status', 'counter', 'HTTP responses by status code', [
+      [`{code="${promEscape(code)}"}`, n],
+    ]);
+  }
+  for (const [cls, n] of Object.entries(s.requests.byClass)) {
+    metric('lquiz_requests_by_class', 'counter', 'HTTP responses by status class', [
+      [`{class="${promEscape(cls)}"}`, n],
+    ]);
+  }
+  metric('lquiz_rate_limited_total', 'counter', 'HTTP 429 responses (rate limiter)', [['', s.rateLimited]]);
+  metric('lquiz_client_errors_total', 'counter', 'HTTP 4xx responses', [['', s.clientErrors]]);
+  metric('lquiz_errors_total', 'counter', 'HTTP 5xx responses', [['', s.errors]]);
+  metric('lquiz_game_started_total', 'counter', 'Games started', [['', s.game.started]]);
+  metric('lquiz_game_finished_total', 'counter', 'Games finished', [['', s.game.finished]]);
+  metric('lquiz_questions_shown_total', 'counter', 'Questions shown', [['', s.game.questionsShown]]);
+  metric('lquiz_answers_total', 'counter', 'Answers received (including rejected)', [['', s.game.answers]]);
+  metric('lquiz_answers_on_time_total', 'counter', 'On-time answers', [['', s.game.onTime]]);
+  metric('lquiz_answers_late_total', 'counter', 'Late answers', [['', s.game.late]]);
+  metric('lquiz_answers_rejected_total', 'counter', 'Rejected answers', [['', s.game.rejected]]);
+  metric('lquiz_answers_correct_total', 'counter', 'Answers scored correct', [['', s.game.correct]]);
+  metric('lquiz_answers_wrong_total', 'counter', 'Answers scored wrong', [['', s.game.wrong]]);
+  metric('lquiz_room_stops_total', 'counter', 'Room stops', [['', s.game.roomStops]]);
+  return lines.join('\n') + '\n';
+}

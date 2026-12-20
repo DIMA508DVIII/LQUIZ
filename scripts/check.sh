@@ -73,6 +73,9 @@ if npx tsx scripts/test_metrics.mjs; then :; else bad "метрики: счёт�
 step "история партий (юнит)"
 if npx tsx scripts/test_sessions.mjs; then :; else bad "история партий: таблицы/счётчики/идемпотентность"; fi
 
+step "миграции и import_answers (юнит)"
+if npx tsx scripts/test_migrations.mjs; then :; else bad "миграция старой questions_arch / import_answers.py"; fi
+
 # Бот как параметр сервера (BOT=1) перед стартом зовёт `bot.mjs --check`.
 # Проверяем оба исхода без модели: есть/нет — код выхода 0/3.
 step "бот: проверка модели (--check)"

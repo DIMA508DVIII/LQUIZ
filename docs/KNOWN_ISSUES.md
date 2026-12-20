@@ -40,8 +40,8 @@
 Плюс `.github/workflows/check.yml` запускает это на push в `main`, pull_request и workflow_dispatch
 (Node 22, `npm ci --include=dev`, sqlite3 CLI при необходимости).
 
-Осталось (не покрыто отдельными юнитами): миграция старой `questions_arch` и идемпотентность
-`import_answers.py`; при следующем изменении этих путей — добавить проверки.
+Покрыто `scripts/test_migrations.mjs`: миграция старой `questions_arch` и идемпотентность
+`import_answers.py` (в publish-копии второй тест пропускается — скрипт RAG вне publish-дерева).
 
 ## P3. Два проекта рядом и дублирование кода
 
@@ -171,7 +171,7 @@
 - **GitHub Actions** — добавлен `.github/workflows/check.yml` (Node 22, `npm ci --include=dev`,
   sqlite3 CLI при необходимости, `npm run check`) на push в `main`, pull_request и workflow_dispatch.
   Remote `origin` = `DIMA508DVIII/LQUIZ`; в `main` публикуется дерево `publish/`.
-- **Метрики — закрыто 2026-12-19.** `GET /status` отдаёт `metrics`: `requests.total`/`byStatus`/`byClass`, `rateLimited` (429), `clientErrors` (4xx), `errors` (5xx), `game` (старты, вопросы, ответы, зачёт, остановки комнат), `startedAt`/`uptimeSec`. События игры пишутся в stdout строками `[EVENT] NAME {json}` (`GAME_STARTED`, `NEW_QUESTION`, `ANSWER`, `SCORE`, `SHOW_CORRECT_ANSWER`, `GAME_OVER`, `ROOM_STOPPED`, …); проверка — `scripts/test_metrics.mjs` в `npm run check`. Осталось вне процесса: внешний сбор/алерты (Prometheus/healthchecks) и ротация логов.
+- **Метрики — закрыто 2026-12-19.** `GET /status` отдаёт `metrics`: `requests.total`/`byStatus`/`byClass`, `rateLimited` (429), `clientErrors` (4xx), `errors` (5xx), `game` (старты, вопросы, ответы, зачёт, остановки комнат), `startedAt`/`uptimeSec`; `GET /metrics` отдаёт те же счётчики в формате Prometheus 0.0.4 (`lquiz_*`). События игры пишутся в stdout строками `[EVENT] NAME {json}` (`GAME_STARTED`, `NEW_QUESTION`, `ANSWER`, `SCORE`, `SHOW_CORRECT_ANSWER`, `GAME_OVER`, `ROOM_STOPPED`, …); проверка — `scripts/test_metrics.mjs` в `npm run check`. Примеры scrape-конфига/алертов и ротации логов — `docs/MONITORING.md` + `scripts/lquiz.logrotate.example`; сам внешний Prometheus/алерты и запуск logrotate остаются за пределами процесса.
 
 ---
 

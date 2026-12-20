@@ -195,7 +195,9 @@ scripts/bot.mjs       бот-игрок (LLM по HTTP)
 scripts/convert_doc2json.py  DOCX (Balkan-2 и др.) → JSON вопросов
 scripts/check.sh      проверки
 .github/workflows/check.yml  CI: npm run check на push/PR
+scripts/lquiz.logrotate.example  пример ротации файла лога
 docs/CONVERTER.md     описание конвертера DOCX → JSON
+docs/MONITORING.md    Prometheus, алерты, ротация логов
 docs/                 API, архитектура, известные проблемы, бэклог
 ```
 

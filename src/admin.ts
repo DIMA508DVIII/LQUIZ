@@ -14,7 +14,7 @@ import { networkInterfaces } from 'node:os';
 import QRCode from 'qrcode';
 import { RateLimiter, rateLimitKey } from './rate_limit.js';
 import * as dbAnswers from './db_answers.js';
-import { snapshotMetrics } from './metrics.js';
+import { snapshotMetrics, renderPrometheusMetrics } from './metrics.js';
 import * as sessions from './sessions.js';
 
 // -----------------------------------------------------------------
@@ -127,6 +127,13 @@ export function registerAdminRoutes(
       rooms: gameManager.listRooms().length,
       metrics: snapshotMetrics(),
     });
+  });
+
+  // --- Prometheus scrape endpoint (без авторизации, как /status) ---
+  fastify.get('/metrics', (_request, reply) => {
+    return reply
+      .type('text/plain; version=0.0.4; charset=utf-8')
+      .send(renderPrometheusMetrics());
   });
 
   // --- QR-код PNG для ссылки подключения (только http/https, до 512 символов) ---

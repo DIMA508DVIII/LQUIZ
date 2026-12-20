@@ -114,6 +114,22 @@ No auth required. Returns:
 `GAME_STARTED`, `GAME_START_REJECTED`, `GAME_START_FAILED`, `NEW_QUESTION`, `ANSWER`, `ANSWER_REJECTED`, `SHOW_CORRECT_ANSWER`, `SCORE`, `GAME_PAUSED`, `GAME_RESUMED`, `GAME_OVER`, `GAME_STOPPED`, `ROOM_STOPPED`.
 Пример: `[EVENT] NEW_QUESTION {"gameId":"GM1","questionId":2,"index":1,"total":36}`.
 
+### Prometheus `GET /metrics`
+
+```http
+GET /metrics
+```
+
+Без авторизации (как `/status`), отдаёт те же счётчики в текстовом формате Prometheus 0.0.4:
+`lquiz_up`, `lquiz_start_time_seconds`, `lquiz_uptime_seconds`, `lquiz_requests_total`,
+`lquiz_requests_by_status{code="…"}`, `lquiz_requests_by_class{class="…"}`,
+`lquiz_rate_limited_total`, `lquiz_client_errors_total`, `lquiz_errors_total`,
+`lquiz_game_started_total`, `lquiz_game_finished_total`, `lquiz_questions_shown_total`,
+`lquiz_answers_total`, `lquiz_answers_on_time_total`, `lquiz_answers_late_total`,
+`lquiz_answers_rejected_total`, `lquiz_answers_correct_total`, `lquiz_answers_wrong_total`,
+`lquiz_room_stops_total`. Пример scrape-конфига, правил алертов и ротации логов —
+[`MONITORING.md`](MONITORING.md).
+
 ---
 
 ### Dashboard
@@ -681,6 +697,13 @@ async function submitAnswer(answer, questionId) {
 ---
 
 ## Changelog
+
+### 2026-12-19 — Prometheus `/metrics`, CI Actions v7, тесты миграций
+
+- Добавлен `GET /metrics` (Prometheus 0.0.4, без авторизации) с теми же счётчиками, что и `/status.metrics`; рендер — `renderPrometheusMetrics` в `src/metrics.ts`. Пример scrape-конфига, алертов и ротации логов — `docs/MONITORING.md`, пример logrotate — `scripts/lquiz.logrotate.example`.
+- CI: `actions/checkout@v4`/`actions/setup-node@v4` → `@v7` (убирает предупреждение Node 20 на раннере).
+- `scripts/test_migrations.mjs`: миграция старой `questions_arch` (UNIQUE по тексту/пакету → `game_id`+`question_no`, сохранение строк, повторный прогон) и идемпотентность `src/import_answers.py` (двойной `--apply` не плодит `answers`/`answer_sources`; в publish-копии тест импортёра пропускается — скрипт RAG вне publish).
+- `scripts/test_metrics.mjs` проверяет Prometheus-рендер и `/metrics` по HTTP.
 
 ### 2026-12-19 — история партий (схема v7) и уборка
 

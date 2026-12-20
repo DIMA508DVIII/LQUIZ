@@ -60,6 +60,18 @@ s.requests.byStatus['200'] = 999;
 const again = m.snapshotMetrics(61000);
 ok(again.requests.byStatus['200'] === 1, 'снимок не мутирует счётчик');
 
+// --- Prometheus /metrics рендер ---
+const prom = m.renderPrometheusMetrics(again);
+ok(prom.includes('# TYPE lquiz_requests_total counter'), 'Prometheus TYPE');
+ok(prom.includes('lquiz_up 1'), 'lquiz_up = 1');
+ok(prom.includes('lquiz_requests_total 7'), 'lquiz_requests_total = 7');
+ok(prom.includes('lquiz_requests_by_status{code="429"} 1'), 'by_status 429');
+ok(prom.includes('lquiz_rate_limited_total 1'), 'rate_limited_total = 1');
+ok(prom.includes('lquiz_errors_total 1'), 'errors_total = 1');
+ok(prom.includes('lquiz_answers_total 3'), 'answers_total = 3');
+ok(prom.includes('lquiz_answers_correct_total 1'), 'answers_correct_total = 1');
+ok(prom.trim().endsWith('lquiz_room_stops_total 1'), 'последняя метрика room_stops');
+
 // --- сброс ---
 m.resetMetrics(5000);
 s = m.snapshotMetrics(10000);
@@ -96,6 +108,16 @@ if (httpIdx !== -1) {
   ok(b.requests.total >= before + 2, 'следующий /status видит /status + 404');
   ok(b.requests.byStatus['404'] >= 1, '404 посчитан в byStatus');
   ok(b.requests.byClass['4xx'] >= 1, '4xx посчитан в byClass');
+
+  const promRes = await fetch(`${base}/metrics`);
+  ok(promRes.status === 200, '/metrics → 200');
+  ok((promRes.headers.get('content-type') || '').includes('text/plain'), '/metrics content-type text/plain');
+  const promBody = await promRes.text();
+  ok(promBody.includes('lquiz_up 1'), '/metrics: lquiz_up 1');
+  ok(promBody.includes('lquiz_requests_total '), '/metrics: requests_total');
+  ok(promBody.includes('lquiz_rate_limited_total '), '/metrics: rate_limited_total');
+  ok(promBody.includes('lquiz_game_started_total '), '/metrics: game_started_total');
+  ok(/lquiz_requests_by_status\{code="429"\} [1-9]/.test(promBody), '/metrics: 429 в by_status');
 }
 
 console.log(`✅ метрики: ${checks} проверок${httpIdx !== -1 ? ' (включая HTTP /status)' : ''}`);

@@ -14,7 +14,7 @@ Admin endpoints require authentication via one of these methods:
 |--------|--------|---------|
 | Query param | `?admin_token=TOKEN` | `?admin_token=ABCD1234` |
 | Query param (алиас) | `?token=TOKEN` | `?token=ABCD1234` |
-| Bearer header | `Authorization: Bearer TOKEN` | `Authorization: Bearer ABCD1234` |
+| Bearer header | `Authorization: Bearer TOKEN` | `Authorization: Bearer ***` |
 
 Token is passed as CLI arg `[8]` or `ADMIN_TOKEN` env var. Case-insensitive matching.
 Сравнение — постоянное по времени (`crypto.timingSafeEqual`).
@@ -238,15 +238,15 @@ Body (или query `gameId`):
 ### Import DOCX Package
 
 ```
-POST /admin/import-docx?admin_token=YOUR_TOKEN&filename=SBR-4.docx&package=SBR_4
+POST /admin/import-docx?admin_token=YOUR_TOKEN&filename=MyPack.docx&package=MYPACK
 Content-Type: application/octet-stream
 <сырые байты .docx>
 ```
 
 Auth: **Required** (write limiter 10/мин). Тело — сам файл (до 50 МБ), не multipart.
 `filename` — имя файла (для id пакета и журнала), `package` — необязательный явный id
-(иначе транслитерируется из имени: `SBR-4.docx` → `SBR_4`, `Беларускае люстэрка 1.docx` →
-`BELARUSKAE_LYUSTERKA_1`). Разбор — `src/docx_parse.ts` (тот же алгоритм, что у
+(иначе транслитерируется из имени: `MyPack.docx` → `MYPACK`, `Мой пакет 1.docx` →
+`MOY_PAKET_1`). Разбор — `src/docx_parse.ts` (тот же алгоритм, что у
 `scripts/convert_doc2json.py`), импорт — `importQuestionsFromFiles(..., { replace: true })`:
 старые вопросы пакета с тем же id заменяются. Картинки-раздатки сохраняются в
 `qstns/qsns_pics/inline_<sha1>.<ext>` и доступны по `/media/<файл>`.
@@ -256,8 +256,8 @@ Auth: **Required** (write limiter 10/мин). Тело — сам файл (до
 ```json
 {
   "ok": true,
-  "packageId": "SBR_4",
-  "filename": "SBR-4.docx",
+  "packageId": "MYPACK",
+  "filename": "MyPack.docx",
   "questions": 36,
   "media": 0,
   "warnings": [],
@@ -364,7 +364,7 @@ Returns HTML table with paginated questions. Порядок — как в игр
 ### Bank Questions (очередь на ответы)
 
 ```
-GET /admin/questions-bank?admin_token=YOUR_TOKEN&pkg=PICS_OCR&needs=1&answer=no&hint=yes&limit=50&offset=0
+GET /admin/questions-bank?admin_token=YOUR_TOKEN&pkg=BINGO_TG&needs=0&answer=yes&hint=no&limit=50&offset=0
 ```
 
 Auth: **Required**. Только чтение: страница показывает, что лежит в банке, что
@@ -410,7 +410,7 @@ Auth: **Required**. История партий (схема v7): каждая п
   "sessions": [{
     "session_id": "GM1-20261220T071821-a1b2",
     "game_id": "GM1",
-    "package_id": "BALKAN_2",
+    "package_id": "BINGO_TG",
     "started_at": "2026-12-20 07:18:21",
     "finished_at": "2026-12-20 07:20:05",
     "duration_ms": 104000,
@@ -744,7 +744,7 @@ async function submitAnswer(answer, questionId) {
 
 - Добавлен `GET /metrics` (Prometheus 0.0.4, без авторизации) с теми же счётчиками, что и `/status.metrics`; рендер — `renderPrometheusMetrics` в `src/metrics.ts`. Пример scrape-конфига, алертов и ротации логов — `docs/MONITORING.md`, пример logrotate — `scripts/lquiz.logrotate.example`.
 - CI: `actions/checkout@v4`/`actions/setup-node@v4` → `@v7` (убирает предупреждение Node 20 на раннере).
-- `scripts/test_migrations.mjs`: миграция старой `questions_arch` (UNIQUE по тексту/пакету → `game_id`+`question_no`, сохранение строк, повторный прогон) и идемпотентность `src/import_answers.py` (двойной `--apply` не плодит `answers`/`answer_sources`; в publish-копии тест импортёра пропускается — скрипт RAG вне publish).
+- `scripts/test_migrations.mjs`: миграция старой `questions_arch` (UNIQUE по тексту/пакету → `game_id`+`question_no`, сохранение строк, повторный прогон) и (если скрипт есть рядом) идемпотентность импортёра ответов.
 - `scripts/test_metrics.mjs` проверяет Prometheus-рендер и `/metrics` по HTTP.
 
 ### 2026-12-19 — история партий (схема v7) и уборка
@@ -753,7 +753,7 @@ async function submitAnswer(answer, questionId) {
 - `GameManager`: старт → `createGameSession`, показ вопроса → `markSessionAsked`, ответ → `saveSessionAnswer` (то же правило, что у `match_answers`: опоздавший не затирает вовремя данный), конец раунда → `markSessionEnded`, скоринг → `updateSessionAnswerCorrectness`, `GAME_OVER` → `finalizeSession('FINISHED')`, остановка/GC/выход → `ABORTED`; повторная финализация идемпотентна.
 - Админка: `GET /admin/sessions` (список из `v_session_history`, `?gameId=&limit=&offset=`), `GET /admin/session/:id` (`session`, `questions`, `answers`, `leaderboard`); в `/admin/rooms` у комнаты появился `sessionId`.
 - Проверки: `scripts/test_sessions.mjs` (юнит на временной БД + HTTP после смоука) в `npm run check`; рабочая БД мигрирована v6 → v7 с бэкапом.
-- Уборка: 5 старых неиспользуемых медиафайлов `BALKAN_2` перенесены в бэкап; `convert_balkan.py` (корень) удалён из репозитория (заменён `convert_doc2json.py`); `qstns`-рабочие материалы добавлены в `.gitignore`; в `KNOWN_ISSUES`/`BACKLOG` обновлены устаревшие числа банка (3454/425/3029, подсказки 2143/1617).
+- Уборка: устаревшие рабочие файлы и медиа перенесены в бэкап; `qstns`-рабочие материалы добавлены в `.gitignore`; в `KNOWN_ISSUES`/`BACKLOG` обновлены устаревшие числа банка.
 
 ### 2026-12-19 — `/status.metrics` и события игры в логе
 
@@ -764,7 +764,7 @@ async function submitAnswer(answer, questionId) {
 ### 2026-12-19 — комнаты, остановка, QR
 
 - `GET /admin/rooms` — список комнат в памяти (state, вопрос, pollers, readyTeams, packageId выбранного пакета); `POST /admin/stop-room` — остановить/сбросить комнату с событием `ROOM_STOPPED` (клиент возвращается в лобби, готов снова нажать «Я ГОТОВ»); `/start` и `/admin/start-game` принимают `gameId` в query или body.
-- Выбор пакета в админке: `GET /dashboard` — select «Пакет» (пакеты банка с числом играбельных вопросов, «Все пакеты (421)»), выбор уходит в `/admin/start-game?...&package=…`; колода собирается только из выбранного пакета (`loadBankDeck(limit, gameId, packageId)`, `bankPackageOptions()`), комната помнит `packageId`; пустой/неизвестный пакет → 409.
+- Выбор пакета в админке: `GET /dashboard` — select «Пакет» (пакеты банка с числом играбельных вопросов, «Все пакеты (N)»), выбор уходит в `/admin/start-game?...&package=…`; колода собирается только из выбранного пакета (`loadBankDeck(limit, gameId, packageId)`, `bankPackageOptions()`), комната помнит `packageId`; пустой/неизвестный пакет → 409.
 - Брошенные активные комнаты (нет `/poll` дольше `ROOM_ABANDON_MS`, по умолчанию 5 мин) останавливаются сборкой мусора с тем же `ROOM_STOPPED`; `/poll` отмечает активность (`GameManager.touch`).
 - `GET /qr.png?data=…` — PNG QR-код ссылки игрока; дашборд показывает таблицу комнат, поле комнаты, QR и ссылку для подключения.
 - `GET /status` дополнен полем `rooms` (число комнат в памяти).

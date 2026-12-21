@@ -12,7 +12,7 @@
  *   npx tsx scripts/set_pack_difficulty.mjs --pack BINGO_TG --dl 4.7 --source rating.chgk.info
  *   npx tsx scripts/set_pack_difficulty.mjs --pack BINGO_TG --clear
  *
- * DB_FILE=путь — работать с другой базой (по умолчанию improved/hermes_chgk.db).
+ * DB_FILE=путь — работать с другой базой (по умолчанию hermes_chgk.db в корне).
  */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

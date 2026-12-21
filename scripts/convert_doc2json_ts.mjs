@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 import { parseDocx } from '../src/docx_parse.js';
 
 function parseArgs(argv) {
-  const args = { input: '', output: 'questions_BALKAN_2.json', mediaDir: 'qstns/qsns_pics', embed: false, quiet: false };
+  const args = { input: '', output: 'questions_pack.json', mediaDir: 'qstns/qsns_pics', embed: false, quiet: false };
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];

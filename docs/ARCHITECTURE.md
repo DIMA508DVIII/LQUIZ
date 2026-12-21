@@ -53,11 +53,17 @@ START → NEW_QUESTION → [30s timer] → ROUND_ENDED → SHOW_CORRECT_ANSWER
 | GET | `/dashboard` | Admin | Live game state + answers + leaderboard |
 | GET | `/images/*` | None | Static images from `qstns/images/` |
 | GET | `/media/*` | None | Картинки из `qstns/qsns_pics/` (поле `media_path` банка) |
+| POST | `/admin/start-game` | Admin | Start a new game |
+| POST | `/admin/toggle-correct` | Admin | Manually mark answer correct/incorrect |
+| GET | `/admin/answers` | Admin | Live audit panel (тот же рендер, что `/dashboard`) |
+| GET | `/admin/questions-arch` | Admin | Архив: свежая комната сверху, внутри по номеру показа; `?gameId=`, `limit`, `offset` |
+| GET | `/admin/sessions` | Admin | История партий (`v_session_history`): `?gameId=`, `limit`, `offset` |
+| GET | `/admin/session/:id` | Admin | Снимок партии: вопросы, ответы, лидерборд |
 
-### Ответы-подсказки от модели (`answer_suggestions`)
+### Подсказки модели (`answer_suggestions`)
 
-У OCR-корпуса нет ответов, поэтому локальная модель генерирует **подсказки** —
-они живут отдельно от банка и никогда не попадают в `question_bank.answer`:
+Для вопросов без ответа локальная модель может предлагать **подсказки** — они
+живут отдельно от банка и никогда не попадают в `question_bank.answer` сами:
 
 | объект | назначение |
 |---|---|
@@ -66,97 +72,25 @@ START → NEW_QUESTION → [30s timer] → ROUND_ENDED → SHOW_CORRECT_ANSWER
 | `v_bank_suggestions` | вьюха для просмотра: вопрос + подсказка + уверенность, только там, где `answer` пуст |
 
 **Пометка «эхо» — `echo_reason`.** Модель часто не отвечает, а переписывает
-слово из вопроса: маску (`АЛЬФА`, `ИКС`, `ОНО`), имя героя (`Гамлет`,
-`Шопенгауэр`) или термин. `src/hint_echo.ts` классифицирует такие подсказки
-(`mask` / `short` / `echo`, с грубым стеммингом окончаний, потому что ответ и
-текст расходятся падежом). Признак пишется в `answer_suggestions.echo_reason`
-миграцией `classifyAnswerSuggestions()` на старте сервера: строки с
-`echo_reason IS NULL` считаются один раз, новые подсказки добираются
-автоматически. На замере отсеялось 528 из 2152 (24%), по «высокой» уверенности —
-453 из 1661 (27%); `answer` банка при этом не меняется, вьюха
-`v_bank_playable` не растёт.
-
-**Base64-раздатки в тексте.** Часть вопросов `BALKAN_2`/`BELARUS_MIRROR` пришла с
-картинкой прямо в тексте (`![Image](data:image/png;base64,…)`, до 1.1 МБ).
-`migrateInlineDataImagesToMedia()` на старте: декодирует в
-`qstns/qsns_pics/inline_<sha1>.<ext>`, пишет `media_path`, ставит
-`needs_media = 1`, вырезает картинку и обёртку `[Раздаточный материал: …]`
-(подпись внутри сохраняется), пересчитывает `question_key`. Отдельная
-`stripDataImagesFromComments()` чистит те же data-URI в `comment`, оставляя
-текст. Обе идемпотентны: строк с base64 после первого прохода не остаётся.
-
-**Чистка `facts` (`tools/clean_facts.py`).** Снимает префикс «Категория: …»,
-удаляет точные повторы и строки-заголовки. Важно: `facts` связана с `vec_facts`
-(`vec0`, ключ `fact_id`), поэтому удаление идёт парой «строка + вектор» в одной
-транзакции — иначе поиск вернёт id, которого нет. Запускать интерпретатором, где
-есть `sqlite_vec` (`/root/lq_rag/bin/python`); размерность векторов в этой БД —
-**1024**, то есть модель `qwen3-embedding:0.6b`, а не `embeddinggemma` (768).
-
-**Внешний источник ответов — gotquestions.online.** Сайт ищет по
-`/search?search=<слово>` (фраза из 3+ слов часто даёт пусто) и отдаёт вопросы с
-ответами в RSC-payload (`initialData.questions[].answer`). Один вопрос банка там
-находится по самому длинному слову, поэтому в админке у каждой строки есть ссылка
-`GQ` (`gqSearchUrl()`), а пакетный обход делает `tools/gq_lookup.py`:
-Jaccard по стемам слов (OCR-текст битый — «ворovali», «пăпуча»), результат в
-таблице `answer_lookup`, перенос в банк — `--apply --apply-score`.
+слово из вопроса (маску, имя героя или термин). `src/hint_echo.ts` классифицирует
+такие подсказки (`mask` / `short` / `echo`), признак пишется в
+`answer_suggestions.echo_reason` миграцией `classifyAnswerSuggestions()` на
+старте сервера.
 
 **Приём подсказки.** `POST /admin/accept-hint` → `db.acceptAnswerHint()`:
 подсказка переносится в `question_bank.answer` и удаляется из
 `answer_suggestions` одной транзакцией; если у вопроса уже есть ответ — 409,
-чтобы не перетереть эталон. После приёма вопрос сразу попадает в
+чтобы не перетереть эталон. Свой ответ записывается через
+`POST /admin/set-answer`. После этого вопрос сразу попадает в
 `v_bank_playable` и в колоду (если выполнены условия по картинке).
 
-Скрипт: `tools/gen_answer_suggestions.py` (`--workers 4`, `--limit`, `--package`,
-`--images-dir` для кадров с `needs_media=1`, `--dry-run`). Пишет по одной записи
-и продолжает с места остановки.
-
-**Почему отдельно.** Замер на 40 вопросах с известными ответами: 2 точных,
-3 близких, 32 мимо, 2 отказа — около **13%**. Класть такое в `answer` нельзя:
-`v_bank_playable` сразу отдал бы эти вопросы в игру. Поэтому `v_bank_playable`
-не меняется (`answer` пуст), а подсказки только предлагаются к сверке.
-
-Просмотр очереди на сверку:
-
-```sql
-SELECT question_text, answer, confidence
-  FROM v_bank_suggestions
- WHERE confidence = 'высокая'
- ORDER BY created_at DESC
- LIMIT 50;
-```
-
-Принять подсказку в банк — только вручную и осознанно:
-
-```sql
-UPDATE question_bank SET answer = :answer WHERE question_key = :key;
-DELETE FROM answer_suggestions WHERE question_key = :key;
-```
-
-### Разметка картинок OCR-корпуса
-
-Путь от скриншотов до банка: `pics_import.py` (OCR) → `extracted_questions.txt` →
-`pics_media_label.py --mode kind` → `media_labels.json` → `pics_media_label.py --mode needs`
-(только по `graphics`-кадрам) → `media_needs.json` → `txt2json_pics.py --labels --needs`
-→ `questions_pics_ocr.json` → `import_bank.ts` → `question_bank`.
-
-- `--mode kind` решает «есть ли на кадре графика»: сначала бесплатная эвристика
-  (`pics_media_kind.py`, признаки плоского кадра), спорные кадры уходят в модель.
-- `--mode needs` отвечает на другой вопрос — «можно ли ответить, видя только текст».
-  Гоняется **только по `graphics`-файлам**: `no_need` бывает редко, а стоит вдвое.
-- Оба прохода пишут JSON дозаписью (можно прерывать и продолжать), поэтому
-  пересчёт стоит запускать с `--force` осознанно.
-- `encode_image()` уменьшает кадр до `LABEL_MAX_SIDE` (по умолчанию 640 px):
-  vision-токенов в 4–6 раз меньше, метка та же (проверено: 40/40 совпадений
-  с полным разрешением). `LABEL_MAX_SIDE=0` отправляет файл как есть.
-- Сервер `llama.cpp` отдаёт 4 слота (`/props` → `total_slots`), поэтому разметка
-  идёт 4 параллельными процессами по шардам списка файлов: 3397 кадров за ~8 минут
-  вместо ~3 часов в один поток.
-| POST | `/admin/start-game` | Admin | Start a new game |
-| POST | `/admin/toggle-correct` | Admin | Manually mark answer correct/incorrect |
-| GET | `/admin/answers` | Admin | Live audit panel (тот же рендер, что `/dashboard`) |
-| GET | `/admin/questions-arch` | Admin | Архив: свежая комната сверху, внутри по номеру показа; `?gameId=`, `limit`, `offset` |
-| GET | `/admin/sessions` | Admin | История партий (`v_session_history`): `?gameId=`, `limit`, `offset` |
-| GET | `/admin/session/:id` | Admin | Снимок партии: вопросы, ответы, лидерборд |
+**Base64-раздатки в тексте.** Если вопрос пришёл с картинкой прямо в тексте
+(`![Image](data:image/png;base64,…)`), `migrateInlineDataImagesToMedia()` на
+старте декодирует её в `qstns/qsns_pics/inline_<sha1>.<ext>`, пишет `media_path`,
+ставит `needs_media = 1`, вырезает картинку и обёртку `[Раздаточный материал: …]`
+(подпись внутри сохраняется), пересчитывает `question_key`. Отдельная
+`stripDataImagesFromComments()` чистит те же data-URI в `comment`, оставляя
+текст. Обе идемпотентны.
 
 ### Admin Auth
 
@@ -165,40 +99,18 @@ Admin token is passed as CLI arg `[8]` or environment variable `ADMIN_TOKEN`
 Принимается как `?admin_token=TOKEN`, как алиас `?token=TOKEN` и как
 `Authorization: Bearer TOKEN`. Case-insensitive comparison (uppercased).
 
-## WebSocket Protocol
+## Транспорт: длинный опрос (без WebSocket)
 
-### Connection
+`GET /poll?gameId=…&team=…&since=<seq>&timeout=20000` держит запрос до появления
+событий или таймаута и возвращает дельту `{ seq, firstSeq, events, reset, status }`.
+Действия — обычные POST: `/ready` (команда готова), `/answer` (ответ),
+`/start` (старт с `ADMIN_TOKEN`). Полный протокол, события и коды ответов —
+в [`API.md`](API.md) («Long polling protocol»).
 
-```
-ws://host:port/quiz?gameId=GM1&team=ИмяКоманды
-```
-
-### Room Model
-
-Each `gameId` is a room. Any number of teams may join.
-
-### Messages (Client → Server)
-
-| Type | Payload | Description |
-|------|---------|-------------|
-| `START_GAME` | — | Begin round cycle from question 1 |
-| `READY` | — | Register team in ready set |
-| `SUBMIT_ANSWER` | `{questionId, answer}` | Submit answer for a question |
-
-### Messages (Server → Clients)
-
-| Type | Description |
-|------|-------------|
-| `GAME_STATE` | Initial connection state (тоже с `mediaUrl`/`mediaDesc`) |
-| `NEW_QUESTION` | New question is now active (несёт `mediaUrl`/`mediaDesc`) |
-| `ROUND_ENDED` | Time is up for the current question |
-| `SHOW_CORRECT_ANSWER` | Display correct answer(s) |
-| `LEADERBOARD_UPDATE` | Leaderboard has changed |
-| `GAME_OVER` | Final leaderboard |
-| `GAME_PAUSED` | Temporary pause |
-| `GAME_RESUMING` | Game will resume shortly |
-| `TEAM_READY_UPDATE` | List of ready teams |
-| `ERROR` | Client input rejected (missing team ID, invalid JSON, unknown message type) |
+Комнаты: `gameId` — комната, в ней может быть сколько угодно команд. События
+(`NEW_QUESTION`, `ROUND_ENDED`, `SHOW_CORRECT_ANSWER`, `LEADERBOARD_UPDATE`,
+`GAME_OVER`, `GAME_PAUSED`, `GAME_RESUMING`, `TEAM_READY_UPDATE`, `ROOM_STOPPED`)
+приходят в поле `events`; `GAME_STATE` — в поле `status`.
 
 ### Картинка к вопросу (media)
 
@@ -207,7 +119,7 @@ Each `gameId` is a room. Any number of teams may join.
 «Фото» в архиве админки.
 
 - `src/media_url.ts` — единственное место, где путь превращается в URL. Два
-  источника: `qsns_pics/<файл>` (OCR-корпус) → `/media/<файл>` и
+  источника: `qsns_pics/<файл>` → `/media/<файл>` и
   `images/<файл>` (старые пакеты) → `/images/<файл>`; префикс папки срезается,
   потому что статика раздаётся уже изнутри неё. Путь без имени файла (пустой,
   пробелы, хвостовой слэш) → `''`, клиент тогда просто не рисует картинку.
@@ -217,7 +129,7 @@ Each `gameId` is a room. Any number of teams may join.
   Поэтому `mediaUrlFor` оставляет `: ; @ & = + $ ,` сырыми и кодирует остальное.
   `#` и `?` сырыми в пути отправить нельзя — файлы с ними через эти роуты не
   отдаются (в `qsns_pics` такой файл один, ни к одному вопросу не привязан).
-- **Раздатка бывает тегом внутри текста.** В пакете `KRUG_SET` картинка записана
+- **Раздатка бывает тегом внутри текста.** В некоторых старых пакетах картинка записана
   как `<br><img src="/images/photo_17@….jpg" alt="Вопрос 3">` прямо в
   `question_text`. Клиент рендерит текст через `textContent` (защита от XSS),
   поэтому игрок видел кусок HTML. Исправлено: `extractInlineMedia()` в
@@ -266,7 +178,7 @@ No STOMP — direct per-socket JSON. `broadcastToRoom()` fans out to every live 
 ## Запуск и проверка
 
 ```bash
-npm run import-bank             # импорт пакета improved/data/bingo_tg (BINGO TG) в банк
+npm run import-bank -- questions # импорт пакета questions/questions_BINGO_TG.json в банк
 npm run build && npm start      # прод: dist/index.js
 npm run dev                     # dev: tsx src/index.ts
 node scripts/smoke.mjs 3000 GM1 TeamA TeamB   # смоук-тест цикла (банк в SQLite)
@@ -294,16 +206,13 @@ DB_FILE=/путь/копия.db npm start          # другая БД — пр�
 ```
 
 JSON ищется как: указанный путь → относительно cwd → `src/questions.json` рядом
-с кодом → `src/questions.json` в cwd. В репозитории пример такого файла —
-`improved/src/questions.json`; пакеты вопросов лежат в `improved/data/bingo_tg/`
-и `publish/questions/`. Формат — массив или `{ "questions": [...] }`
+с кодом → `src/questions.json` в cwd. В репозитории пакет вопросов лежит в
+`questions/questions_BINGO_TG.json`; формат — массив или `{ "questions": [...] }`
 с полями `id`, `text`, `answer`, `commentary`.
 
 `package_id` берётся **из имени файла** (`packageIdForFile`, `src/question_bank.ts`) —
 той же логикой, что и при импорте в банк, иначе архив теряет провенанс:
-`questions.json` → `KRUG_SET`, `questions_sbr_4.json` → `SBR_4`,
-`questions_turnir_balkan_2.json` → `BALKAN_2`, `questions_MC.json` → `MC_SET`,
-`questions_Беларускае люстэрка.json` → `BELARUS_MIRROR`, прочие — slug из имени.
+`questions_BINGO_TG.json` → `BINGO_TG`, прочие — slug из имени.
 `GAME_ID` (комната) и `package_id` — разные сущности: пакет определяется
 источником вопросов, комната — аргументом `[10]`. Если в JSON-режиме `GAME_ID`
 не задан явно (`GAME_ID_EXPLICIT === false`, `src/config.ts`), комната
@@ -325,15 +234,15 @@ JSON ищется как: указанный путь → относительн
 
 ### Где лежит БД
 
-SQLite-файл — `improved/hermes_chgk.db` (путь считается как `join(__dirname, '..')`,
-поэтому один и тот же файл и для `src/` через tsx, и для `dist/`). Это отдельная
-база от корневой `LQUIZ/src/hermes_chgk.db` (там CHGK-база со `facts`/`answer_patterns`).
+SQLite-файл — `hermes_chgk.db` в корне проекта (путь считается как
+`join(__dirname, '..')`, поэтому один и тот же файл и для `src/` через tsx, и
+для `dist/`). При первом запуске он создаётся и наполняется пакетом из `questions/`.
 
 Переопределяется переменной `DB_FILE` — так тесты и прогоны на копии не пишут в
 прод-файл:
 
 ```bash
-DB_FILE=/root/.hermes/cache/scratch/copy.db npx tsx src/index.ts 8081
+DB_FILE=/tmp/copy.db npx tsx src/index.ts 8081
 ```
 
 ## Банк вопросов
@@ -353,7 +262,7 @@ DB_FILE=/root/.hermes/cache/scratch/copy.db npx tsx src/index.ts 8081
 третьей игры в той же комнате первая колода снова выглядела свежей.
 
 Перед стартом в лог печатается, сколько свежих вопросов осталось
-(`банк: 36 из 188 играбельных (свежих 185)`), а если свежих меньше колоды —
+(`банк: 36 из N играбельных (свежих M)`), а если свежих меньше колоды —
 предупреждение: значит, турнир начал повторять ранее сыгранные вопросы, пора
 пополнять банк ответами. Проверено на копии БД: три комнаты подряд дали 108
 уникальных вопросов без единого пересечения.
@@ -365,7 +274,7 @@ DB_FILE=/root/.hermes/cache/scratch/copy.db npx tsx src/index.ts 8081
   сессию не попадает, пока ответ не заполнен. Две вьюхи: `v_bank_playable`
   (пригодные к игре) и `v_bank_missing_answer` (очередь на ответ).
 - Импорт — `npm run import-bank` (`src/import_bank.ts`): сканирует
-  `LQUIZ/src/questions*.json`, идемпотентен, считает «ждут ответа» отдельно и
+  `questions/questions*.json`, идемпотентен, считает «ждут ответа» отдельно и
   заполняет пустой ответ, если он появился в источнике. Можно указать свой
   каталог: `npx tsx src/import_bank.ts /путь`.
 - Комментарии берутся из поля `commentary` (или `comment`), а если в источнике
@@ -440,9 +349,8 @@ UPDATE question_bank SET answer = '...' WHERE question_key = 'q_...';
 
 ## Лимит частоты на админке
 
-`src/rate_limit.ts` — счётчик с фиксированным окном в памяти процесса (внешний
-пакет не поставить: `npm install` в WSL на `/mnt/c` падает на переименовании
-`@esbuild/linux-x64`). Правила: панели (`/dashboard`, `/admin/answers`,
+`src/rate_limit.ts` — счётчик с фиксированным окном в памяти процесса.
+Правила: панели (`/dashboard`, `/admin/answers`,
 `-arch`, `-bank`) — 60 запросов в минуту на IP; мутации (`start-game`,
 `toggle-correct`, `set-answer`, `accept-hint`) — 10 в минуту. 60 выбрано из
 расчёта: панель перезапрашивает себя раз в 5 секунд, это 12 запросов в минуту на
@@ -458,7 +366,7 @@ UPDATE question_bank SET answer = '...' WHERE question_key = 'q_...';
 `npm run check` (`scripts/check.sh`) прогоняет то, что раньше делалось руками:
 `tsc --noEmit` → `tsc` (в `dist`) → копия рабочей БД через `sqlite3 .backup` →
 сервер на свободном порту 3210–3299 с одноразовым `ADMIN_TOKEN` → `scripts/smoke.mjs`
-→ проверка лимита (70 запросов без токена: 60 × 401 и 10 × 429) → проверка
+→ проверка лимита (70 запросов без токена: ~60 × 401 и ~10 × 429) → проверка
 `user_version`. Временная БД удаляется на выходе, рабочая не трогается.
 `bash scripts/install-hooks.sh` ставит `pre-push`, который вызывает эту же
 проверку.
@@ -466,7 +374,7 @@ UPDATE question_bank SET answer = '...' WHERE question_key = 'q_...';
 ## Project Structure
 
 ```
-improved/
+.
 ├── src/
 │   ├── index.ts              # Entry point
 │   ├── config.ts             # Settings (CLI + .env)
@@ -483,24 +391,26 @@ improved/
 │   ├── docx_parse.ts         # DOCX → вопросы (TS-порт convert_doc2json для хоста/сервера)
 │   ├── docx_import.ts        # Импорт DOCX в банк (POST /admin/import-docx)
 │   ├── server.ts             # Fastify init + bootstrap
-│   ├── client.html           # Клиент команды
-│   └── questions.json        # Question bank
+│   └── client.html           # Клиент команды
 ├── scripts/
 │   ├── smoke.mjs             # Смоук-тест по длинному опросу
 │   ├── test_sessions.mjs     # История партий (юнит + HTTP)
 │   ├── test_metrics.mjs      # Метрики /status, /metrics и [EVENT]
 │   ├── test_migrations.mjs   # Старая questions_arch + import_answers.py ×2
 │   ├── test_memojson.mjs     # Пакет memojson из JSON (юнит + HTTP)
-│   ├── test_docx_parse.mjs   # DOCX-парсер docx_parse.ts (синтетика + /mnt/g/4GK)
+│   ├── test_docx_parse.mjs   # DOCX-парсер docx_parse.ts (синтетические DOCX)
 │   ├── test_docx_import.mjs  # Импорт DOCX в банк через /admin/import-docx (юнит + HTTP)
 │   ├── lquiz.logrotate.example # Пример ротации файла лога
-│   ├── convert_doc2json.py   # DOCX → JSON вопросов (Balkan-2 и др.), см. docs/CONVERTER.md
+│   ├── convert_doc2json.py   # DOCX → JSON вопросов, см. docs/CONVERTER.md
 │   └── convert_doc2json_ts.mjs # CLI поверх docx_parse.ts (тот же JSON)
 ├── docs/
 │   ├── ARCHITECTURE.md     # This file
 │   ├── API.md              # REST API reference
 │   ├── MONITORING.md       # Prometheus, алерты, ротация логов
 │   └── CONVERTER.md        # Конвертер DOCX → JSON (Python + TS-порт)
+├── android/                # Android-приложения: app/ (клиент) и host/ (сервер на телефоне)
+├── questions/
+│   └── questions_BINGO_TG.json # Единственный пакет вопросов (213 вопросов)
 ├── .env.example            # Environment template
 ├── package.json            # Dependencies
 ├── tsconfig.json           # TypeScript config
@@ -517,8 +427,6 @@ improved/
 
 | Issue | File | Description |
 |-------|------|-------------|
-| Пакет вопросов с пустыми ответами | корневой `src/questions.json` | 21 из 36 вопросов без `answer` — скоринг по ним не сработает; в `improved/src/questions.json` лежит копия `src/questions_MC.json` (36 вопросов, все с ответами) |
-| Векторные размерности | `src/*.py` | `VECTOR_DIM = 1024` (исправлено; строка 768 в `smart_import.py` закомментирована) |
 | Повторный запуск комнаты | `questions_arch` | Архив по-прежнему хранит последнюю партию комнаты (ключ `game_id`+`question_no`), но история партий теперь не теряется: схема v7 (`game_sessions`, `game_session_questions`, `game_answers`, `session_history`, вьюхи) пишет каждую партию со своим `session_id`; `/admin/sessions`, `/admin/session/:id` |
 ---
 
@@ -528,7 +436,7 @@ improved/
 
 ## Overview
 
-Lightweight Real-time Multiplayer Quiz Engine — Node.js-based quiz game server with real-time WebSocket support.
+Lightweight Multiplayer Quiz Engine — Node.js-based quiz game server with long-polling transport.
 
 ## Technical Stack
 

@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-convert_doc2json.py — конвертер DOCX-пакета вопросов (например «Балканский
-(а)синхрон», Turnir Balkan-2.docx) в JSON для LQUIZ (формат questions_*.json:
-id, text, answer, commentary, а для вопросов с картинкой — image/media_kind/
-needs_media).
+convert_doc2json.py — конвертер DOCX-пакета вопросов в JSON для LQUIZ (формат
+questions_*.json: id, text, answer, commentary, а для вопросов с картинкой —
+image/media_kind/needs_media).
 
-Сделан на основе qstns/convert_balkan.py (разбор блоков «Вопрос N»,
-Ответ/Зачёт/Комментарий/Источник/Автор), но читает сам .docx, а не
-промежуточный Markdown: Word-разметка (runs, hyperlinks, картинки) не теряется.
+Разбирает блоки «Вопрос N» (Ответ/Зачёт/Комментарий/Источник/Автор) и читает
+сам .docx: Word-разметка (runs, hyperlinks, картинки) не теряется.
 Внешние зависимости не нужны — только стандартная библиотека Python 3
 (zipfile + xml.etree.ElementTree).
 
@@ -24,18 +22,18 @@ needs_media).
     поле image — как это делает миграция банка; обёртка «Раздаточный
     материал» при этом снимается, подпись внутри (если есть) остаётся.
     Флаг --embed-images встраивает картинки в текст как data:image/...;base64
-    (старый формат convert_balkan.py, удобен для автономного JSON).
+    (удобен для автономного JSON).
   * картинки из комментария без --embed-images пропускаются (иллюстрации,
     для ответа не нужны; так же их убирает чистка банка);
   * служебные заголовки между турами («Тур 2», «Редактор», «Тестеры»)
     в предыдущий вопрос не попадают.
 
 Запуск:
-    python3 scripts/convert_doc2json.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
-        -o questions_BALKAN_2.json
-По умолчанию JSON пишется в questions_BALKAN_2.json текущего каталога
-(имя даёт package_id = BALKAN_2 в import_bank.ts), а картинки — в
-qstns/qsns_pics (каталог можно изменить через --media-dir).
+    python3 scripts/convert_doc2json.py "Мой пакет.docx" \
+        -o questions_my_pack.json
+По умолчанию JSON пишется в questions_pack.json текущего каталога
+(имя даёт package_id в import_bank.ts), а картинки — в qstns/qsns_pics
+(каталог можно изменить через --media-dir).
 """
 
 import argparse
@@ -541,13 +539,13 @@ def convert(docx_path, media_dir, embed_images=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description='DOCX (например Turnir Balkan-2.docx) → JSON вопросов LQUIZ (id, text, answer, commentary).'
+        description='DOCX-пакет вопросов → JSON для LQUIZ (id, text, answer, commentary).'
     )
-    ap.add_argument('input', help='путь к .docx (например "/mnt/g/4GK/Turnir Balkan-2.docx")')
+    ap.add_argument('input', help='путь к .docx')
     ap.add_argument(
         '-o', '--output',
-        default='questions_BALKAN_2.json',
-        help='куда писать JSON (по умолчанию questions_BALKAN_2.json → пакет BALKAN_2)',
+        default='questions_pack.json',
+        help='куда писать JSON (имя файла задаёт package_id; по умолчанию questions_pack.json)',
     )
     ap.add_argument(
         '--media-dir',
@@ -557,7 +555,7 @@ def main(argv=None):
     )
     ap.add_argument(
         '--embed-images', action='store_true',
-        help='встроить картинки в текст как data:image/...;base64 (старый формат convert_balkan.py)',
+        help='встроить картинки в текст как data:image/...;base64',
     )
     ap.add_argument('--quiet', action='store_true', help='не печатать сводку')
     args = ap.parse_args(argv)

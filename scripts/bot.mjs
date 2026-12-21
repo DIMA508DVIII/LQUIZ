@@ -26,7 +26,7 @@
 //    BOT_MAX_WAIT_MS  таймаут запроса к модели (6000)
 //    BOT_SEED         зерно перемешивания/случайностей (для воспроизводимых прогонов)
 //    BOT_DELAY_MIN/MAX  задержка перед отправкой, доля раунда (0.2 / 0.7)
-//    DB_FILE          та же БД, что у сервера (иначе improved/hermes_chgk.db)
+//    DB_FILE          та же БД, что у сервера (иначе hermes_chgk.db в корне)
 // ===================================================================
 
 import { PollClient } from './lib/poll_client.mjs';
@@ -64,7 +64,7 @@ const DELAY_MAX = Number(process.env.BOT_DELAY_MAX || 0.7);
 // same — того же пакета, any — из всего банка. Свои соседи по пакету дают
 // утечки («Пита Мондриана» рядом с «[Пит] Мондриан»), поэтому по умолчанию other.
 const DISTRACTOR_SCOPE = String(process.env.BOT_DISTRACTOR_SCOPE || 'other').toLowerCase();
-// Явный список пакетов-доноров: BOT_DISTRACTOR_PACKAGES=BINGO_TG,BALKAN_2.
+// Явный список пакетов-доноров: BOT_DISTRACTOR_PACKAGES=BINGO_TG.
 // Сильнее scope: неверные варианты берутся только из этих пакетов.
 const DISTRACTOR_PACKAGES = String(process.env.BOT_DISTRACTOR_PACKAGES || '')
   .split(',')

@@ -14,11 +14,12 @@ import { extractInlineMedia } from './media_url.js';
 import { classifyHintEcho } from './hint_echo.js';
 import { mainAnswerFrom, zachetFromAnswer } from './answer_clean.js';
 import { ensureSessionTables } from './session_schema.js';
+import { QSTNS_ROOT } from './paths.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-// Оригинал БД: improved/hermes_chgk.db (или DB_FILE, если задан явно).
+// Оригинал БД: hermes_chgk.db в корне проекта (или DB_FILE, если задан явно).
 // Рабочий путь может отличаться от оригинала — см. configureDatabase().
 const ORIGINAL_DB_PATH = process.env.DB_FILE || join(__dirname, '..', 'hermes_chgk.db');
 
@@ -78,8 +79,8 @@ function vacuumInto(sourcePath: string, targetPath: string): void {
 /**
  * Копирует банк в локальный каталог на ext4 и переключает работу на копию.
  *
- * Зачем: /mnt/c — это drvfs, там GET /status отвечает 410 мс против 1.8 мс на
- * ext4, а партия на 500 команд идёт 34.8 с вместо 28.1 с. Копия снимается
+ * Зачем: на медленной ФС (сетевая/разделяемая) база тормозит, копия на
+ * локальном диске ускоряет её в разы. Копия снимается
  * один раз при старте (VACUUM INTO) и переиспользуется, пока оригинал не
  * изменился; изменения копии при остановке сливаются назад (syncBackToOriginal).
  *
@@ -120,8 +121,8 @@ export function configureDatabase(copyDir: string): void {
     }
     DB_PATH = target;
     usingCopy = true;
-    // Владелец — как у родительского каталога (/home/dima → dima), иначе сервер,
-    // запущенный от dima, не сможет писать в свою же копию.
+    // Владелец — как у родительского каталога, иначе сервер, запущенный от
+    // того же пользователя, не сможет писать в свою же копию.
     try {
       const parent = statSync(pathDirname(dir));
       chownSync(dir, parent.uid, parent.gid);
@@ -673,7 +674,7 @@ export function syncPackagesFromBank(): number {
     .run().changes;
 }
 
-// Часть пакета KRUG_SET держит раздатку тегом прямо в тексте вопроса
+// Часть старых пакетов держит раздатку тегом прямо в тексте вопроса
 // (<img src="/images/…">), из-за чего клиент показывал игроку кусок HTML:
 // он рендерит текст через textContent. Тег вынимаем в media_path, текст чистим.
 // Ключ вопроса считается по тексту, поэтому строку пере-ключаем (вместе с
@@ -760,7 +761,7 @@ function stripRazdatkaWrapper(value: string): string {
 
 function bankMediaDir(): string {
   // ровно тот каталог, который раздаёт роут /media (см. server.ts)
-  return join(resolve(__dirname, '..', '..'), 'qstns', 'qsns_pics');
+  return join(QSTNS_ROOT, 'qsns_pics');
 }
 
 function migrateInlineDataImagesToMedia(): void {

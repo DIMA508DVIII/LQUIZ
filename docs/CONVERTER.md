@@ -5,28 +5,26 @@
 массив объектов вида `questions_*.json`, который импортируется в банк
 командой `npm run import-bank -- <каталог>`.
 
-Сделан на основе прежнего `convert_balkan.py` (разбор блоков «Вопрос N»),
-но читает сам `.docx` через `zipfile` + `xml.etree.ElementTree`, без
-`python-docx` и других внешних зависимостей (нужен только Python 3).
+Читает сам `.docx` через `zipfile` + `xml.etree.ElementTree`, без `python-docx`
+и других внешних зависимостей (нужен только Python 3).
 
 ## Запуск
 
 ```bash
-python3 scripts/convert_doc2json.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
-    -o questions_BALKAN_2.json --media-dir qstns/qsns_pics
+python3 scripts/convert_doc2json.py "Мой пакет.docx" \
+    -o questions_my_pack.json --media-dir qstns/qsns_pics
 ```
 
 | Аргумент | Что задаёт | По умолчанию |
 |---|---|---|
 | `input` | путь к `.docx` | обязателен |
-| `-o`, `--output` | куда писать JSON; имя файла задаёт `package_id` (slug в `import_bank.ts`) | `questions_BALKAN_2.json` → пакет `BALKAN_2` |
+| `-o`, `--output` | куда писать JSON; имя файла задаёт `package_id` (`questions_<ID>.json` → пакет `<ID>`) | `questions_pack.json` → пакет `PACK` |
 | `--media-dir` | куда сохранять картинки вопросов | `qstns/qsns_pics` |
-| `--embed-images` | встроить картинки в текст как `![Image](data:image/...;base64,...)` (старый формат `convert_balkan.py`) | выкл.: картинки — файлами, поля `image` |
+| `--embed-images` | встроить картинки в текст как `![Image](data:image/...;base64,...)` | выкл.: картинки — файлами, поля `image` |
 | `--quiet` | не печатать сводку | — |
 
-Для импорта результата в рабочую копию: положить JSON в каталог
-(например `qstns/`) и выполнить `npx tsx src/import_bank.ts <каталог>`
-(из `improved/`) или `npm run import-bank -- <каталог>`.
+Для импорта результата: положить JSON в каталог (например `questions/`) и
+выполнить `npm run import-bank -- <каталог>`.
 
 ## Что разбирает
 
@@ -67,39 +65,14 @@ python3 scripts/convert_doc2json.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
   `--media-dir` под именем `inline_<sha1_12>.<ext>`; в JSON вопрос получает
   поля `"image": "qsns_pics/inline_…png"`, `"media_kind": "graphics"`,
   `"needs_media": 1`. Обёртка «Раздаточный материал» снимается, подпись
-  внутри (например название картины с пропуском) остаётся в тексте — так же,
-  как это делает чистка банка (`stripRazdatkaWrapper` в `db.ts`).
+  внутри (например название картины с пропуском) остаётся в тексте.
 - Дубликаты картинок (один файл под двумя `rId`) схлопываются по sha1;
   служебные `.wdp` (JPEG XR) пропускаются, если есть обычный PNG/JPEG.
 - Картинка внутри комментария в обычном режиме пропускается (иллюстрация,
-  для ответа не нужна; банк её тоже убирает). С `--embed-images` она
-  остаётся в комментарии как data-URI.
+  для ответа не нужна). С `--embed-images` она остаётся в комментарии как
+  data-URI.
 - `--embed-images` встраивает все картинки (вопрос и комментарий) в текст
-  как `data:image/...;base64` и не пишет файлы — формат, совместимый со
-  старым `convert_balkan.py`.
-
-## Проверка на «Turnir Balkan-2.docx»
-
-- 36 вопросов, id 1..36 (прежний `convert_balkan.py` давал 35 — терял Q5
-  с меткой «Ответы:»);
-- 5 картинок-раздаток вынесено в файлы (Q3, Q17, Q23, Q25, Q36), 6-я
-  (иллюстрация в комментарии Q14) в обычном режиме пропущена;
-- с `--embed-images` — 6 картинок встроено;
-- тестовый импорт в `/tmp`-БД через `import_bank.ts`: 36 новых, 36
-  играбельных, 5 с `media_path`, 0 inline data-URI, `quick_check: ok`;
-  34 ключа совпали с 35 старыми `BALKAN_2` (Q5 новый, у одного вопроса в
-  старой БД осталась звёздочка из markdown).
-
-## Проверка на пакетах G:\4GK (< 100 КБ)
-
-Проверено на 21 `.docx` из `/mnt/g/4GK` размером до 100 КБ: 20 пакетов
-разобраны полностью (по 36 вопросов, у «Мемориала Кислякова-2022 v2» — 54
-вопроса после перенумерации повторов, 0 пустых ответов), картинки вынесены
-в файлы (10 шт.), `--embed-images` встраивает их в текст. Единственный
-файл с 0 вопросов — `Запоминаю.docx`: это глоссарий, а не пакет вопросов;
-скрипт печатает предупреждение «Не найдено ни одного блока…» и выходит с
-кодом 1. Импорт в тестовую БД (`SBR_4`, `MEMEL_1`, `KISL_2022`) — 126 новых,
-126 играбельных, 0 `data:image`.
+  как `data:image/...;base64` и не пишет файлы.
 
 ## TS-порт для Android-хоста (`src/docx_parse.ts`)
 
@@ -108,29 +81,27 @@ XML — лёгким токенайзером), чтобы парсить `.docx
 host-APK (там встроенный Node.js, Python нет):
 
 ```bash
-cd improved
-npx tsx scripts/convert_doc2json_ts.mjs "/mnt/g/4GK/SBR-4.docx" \
-    -o questions_SBR_4.json --media-dir qstns/qsns_pics
+npx tsx scripts/convert_doc2json_ts.mjs "Мой пакет.docx" \
+    -o questions_my_pack.json --media-dir qstns/qsns_pics
 ```
 
 - `parseDocx(buffer, { embedImages?, mediaPrefix? })` → `{ questions, warnings,
   totalBlocks, media }`; `media` — список `{ path, fileName, mime, data }`
   (файлы пишет вызывающий код).
-- Поведение и JSON совпадают с `convert_doc2json.py`: на 21 пакете из
-  `/mnt/g/4GK` (< 100 КБ) и `Turnir Balkan-2.docx` JSON, предупреждения и
-  байты 10 картинок совпали 1:1; `--embed-images` тоже совпал.
-- Тест — `scripts/test_docx_parse.mjs` (синтетические DOCX + прогон по
-  `/mnt/g/4GK`, если каталог есть), входит в `npm run check`.
+- Поведение и JSON совпадают с `convert_doc2json.py`; `--embed-images` тоже
+  совпадает.
+- Тест — `scripts/test_docx_parse.mjs` (синтетические DOCX, без внешних
+  файлов), входит в `npm run check`.
 
 ## Импорт через админку (`POST /admin/import-docx`)
 
 - Кнопка «📄 Импорт пакета из DOCX» в `/dashboard` (и в Android `AdminActivity`):
   выбираешь `.docx`, сервер разбирает его `docx_parse.ts`, сохраняет картинки в
   `qstns/qsns_pics` и импортирует пакет с заменой (`importQuestionsFromFiles(..., { replace: true })`).
-- API: `POST /admin/import-docx?admin_token=…&filename=SBR-4.docx[&package=SBR_4]`,
+- API: `POST /admin/import-docx?admin_token=…&filename=MyPack.docx[&package=MYPACK]`,
   тело — сырые байты файла (`Content-Type: application/octet-stream`, лимит 50 МБ).
-  Id пакета: из `package` или транслитерируется из имени файла (`Беларускае люстэрка 1.docx`
-  → `BELARUSKAE_LYUSTERKA_1`). `400` — не DOCX/неверный id, `422` — вопросов не найдено.
+  Id пакета: из `package` или транслитерируется из имени файла (`Мой пакет 1.docx`
+  → `MOY_PAKET_1`). `400` — не DOCX/неверный id, `422` — вопросов не найдено.
 - После импорта пакет виден в списке «Пакет» в `/dashboard`; повторная загрузка с тем же
   id заменяет вопросы пакета. Проверка — `scripts/test_docx_import.mjs` (юнит + HTTP).
 
@@ -141,5 +112,5 @@ npx tsx scripts/convert_doc2json_ts.mjs "/mnt/g/4GK/SBR-4.docx" \
 - Нестандартные форматы (заголовок `Вопрос:` без номера, вопросы в таблицах
   без заголовков, нумерация подпунктов `1)` внутри дуплета, `Вопрос №N`
   кириллицей) не поддерживаются — под такие файлы парсер не подгоняется.
-- В публичной копии репозитория по-прежнему лежит только пакет BINGO TG;
-  конвертер — инструмент для генерации других пакетов в рабочей копии.
+- В публичной копии репозитория лежит только пакет BINGO TG; конвертер —
+  инструмент для создания своих пакетов.

@@ -26,7 +26,7 @@ export interface BotHandle {
 const PROBE_TIMEOUT_MS = 8_000;
 
 export interface BotOptions {
-  /** Корень репозитория LQUIZ (в нём лежит improved/scripts/bot.mjs) */
+  /** Корень репозитория LQUIZ (bot.mjs ищется в improved/scripts или scripts) */
   repoRoot: string;
   /** Рабочая БД сервера: бот обязан читать ту же (копию, а не оригинал) */
   dbFile: string;
@@ -37,7 +37,11 @@ export interface BotOptions {
  * нет, — во всех случаях сервер продолжает работать без бота.
  */
 export function startBot(config: GameConfig, options: BotOptions): BotHandle | null {
-  const script = join(options.repoRoot, 'improved', 'scripts', 'bot.mjs');
+  const candidates = [
+    join(options.repoRoot, 'improved', 'scripts', 'bot.mjs'),
+    join(options.repoRoot, 'scripts', 'bot.mjs'),
+  ];
+  const script = candidates.find((p) => existsSync(p)) ?? candidates[0];
   if (!existsSync(script)) {
     console.warn(`⚠️  [BOT] BOT=1, но не найден ${script} — играем без бота`);
     return null;

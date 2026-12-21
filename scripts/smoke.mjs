@@ -30,9 +30,9 @@ const port = process.argv[2] || '3111';
 const gameId = process.argv[3] || 'GM1';
 const teamA = process.argv[4] || 'TeamA';
 const teamB = process.argv[5] || 'TeamB';
-// В публичной копии src/questions.json (пример KRUG_SET) не поставляется —
-// там единственный пакет questions/questions_BINGO_TG.json; ответы для банка
-// смоук всё равно берёт по тексту из question_bank, JSON нужен только как запасной.
+// В публичной копии src/questions.json не поставляется — там единственный
+// пакет questions/questions_BINGO_TG.json; ответы для банка смоук всё равно
+// берёт по тексту из question_bank, JSON нужен только как запасной.
 const defaultQuestionFiles = [
   join(__dirname, '..', 'src', 'questions.json'),
   join(__dirname, '..', 'questions', 'questions_BINGO_TG.json'),

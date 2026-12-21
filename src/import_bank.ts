@@ -16,9 +16,9 @@ import { fileURLToPath } from 'url';
 import { existsSync } from 'fs';
 import { importQuestionsFromFiles, bankPackages, bankTotals } from './question_bank.js';
 import { syncPackagesFromBank, listBankPackages, setPackageDifficulty, getInstance } from './db.js';
+import { REPO_ROOT } from './paths.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = resolve(__dirname, '..', '..');
 
 // --dl 4.7 [--source rating.chgk.info] — заодно проставить TrueDL импортируемым
 // пакетам: сложность в ЧГК относится к пакету, а не к отдельному вопросу.
@@ -42,6 +42,8 @@ const candidates = [
   // `npm run import-bank` должен импортировать именно его, а не искать примеры
   // в src/. Порядок важен, потому что сюда попадает первый существующий путь.
   resolve(__dirname, '..', 'data', 'bingo_tg'),
+  resolve(__dirname, '..', 'questions'),
+  resolve(REPO_ROOT, 'questions'),
   resolve(REPO_ROOT, 'src'),
   __dirname,
 ].filter(Boolean) as string[];

@@ -16,7 +16,7 @@ docs/         архитектура, API, известные проблемы, 
 
 ## Требования
 
-- Node.js >= 18 (`engines` в `package.json`; проверено на v26.7.0)
+- Node.js >= 18 (`engines` в `package.json`; проверено на Node 22 и 24)
 - `better-sqlite3` ставится prebuilt-бинарником — компилятор не нужен
 
 Если в окружении `NODE_ENV=production`, npm пропускает devDependencies: ставьте
@@ -105,13 +105,12 @@ cd android && ./gradlew :app:assembleRelease :host:assembleRelease
 
 ## Конвертер DOCX → JSON (`scripts/convert_doc2json.py`)
 
-Скрипт на основе прежнего `convert_balkan.py`, но читает сам Word-файл `.docx`
-(стандартная библиотека Python 3, без `python-docx`). Пример — пакет
-«Балканский (а)синхрон» (`Turnir Balkan-2.docx`):
+Скрипт читает сам Word-файл `.docx` (стандартная библиотека Python 3, без
+`python-docx`) и превращает его в JSON-пакет для LQUIZ:
 
 ```bash
-python3 scripts/convert_doc2json.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
-    -o questions_BALKAN_2.json --media-dir qstns/qsns_pics
+python3 scripts/convert_doc2json.py "Мой пакет.docx" \
+    -o questions_my_pack.json --media-dir qstns/qsns_pics
 ```
 
 - разбирает блоки «Вопрос N» (Ответ/Ответы, Зачёт/Зачет, Комментарий,
@@ -124,10 +123,9 @@ python3 scripts/convert_doc2json.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
   в текст как `data:image/...;base64` (старый формат);
 - `Зачёт:` остаётся в `answer` отдельной строкой — движок переносит его в
   `accepted_answers`;
-- на `Turnir Balkan-2.docx`: 36 вопросов (id 1..36), 5 картинок-раздаток
-  (плюс иллюстрация в комментарии вопроса 14 в обычном режиме пропускается).
+- имя выходного файла (`questions_<ID>.json`) задаёт `package_id` пакета.
   В публичной копии по-прежнему лежит только пакет BINGO TG; конвертер
-  предназначен для генерации других пакетов в рабочую копию.
+  предназначен для создания своих пакетов.
 
 Полное описание аргументов, разбора и ограничений — в [`docs/CONVERTER.md`](docs/CONVERTER.md).
 
@@ -147,8 +145,8 @@ python3 scripts/convert_doc2json.py "/mnt/g/4GK/Turnir Balkan-2.docx" \
 ## Вопросы
 
 В публичной копии намеренно только один пакет: `questions/questions_BINGO_TG.json` —
-213 вопросов, все с ответами; после импорта в чистый банк — 213 играбельных;
-остальные пакеты в публичную версию не входят):
+213 вопросов, все с ответами (у 209 есть комментарий); после импорта в чистый
+банк — 213 играбельных:
 
 | Поле | Что это |
 |---|---|
@@ -207,7 +205,7 @@ src/bot_runner.ts     старт бота дочерним процессом
 android/              Android-приложения (app — клиент, host — сервер на телефоне)
 scripts/start.mjs     сборка + импорт колоды + сервер
 scripts/bot.mjs       бот-игрок (LLM по HTTP)
-scripts/convert_doc2json.py  DOCX (Balkan-2 и др.) → JSON вопросов
+scripts/convert_doc2json.py  DOCX → JSON вопросов
 scripts/convert_doc2json_ts.mjs  то же на TS (docx_parse.ts)
 scripts/check.sh      проверки
 .github/workflows/check.yml  CI: npm run check на push/PR

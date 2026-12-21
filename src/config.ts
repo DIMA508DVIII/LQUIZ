@@ -52,9 +52,10 @@ const config: GameConfig = {
   // Окно показа правильного ответа. Раньше было const ENDING_MS = 1500 в game.ts,
   // из-за чего минимальная партия на 36 вопросов упиралась в 54 с.
   ENDING_MS: int(arg(11, process.env.ENDING_MS || '1500'), 1500),
-  // Копия БД на ext4: /mnt/c (drvfs) даёт 410 мс на /status вместо 1.8 мс.
-  // 'off' или '' отключает копирование; DB_FILE (если задан) отменяет копию целиком.
-  DB_COPY_DIR: arg(12, process.env.DB_COPY_DIR ?? '/home/dima/lquiz').trim(),
+  // Копия БД на быстром локальном диске (необязательно): на drvfs/ftp-шарах
+  // база тормозит. 'off' или '' отключает копирование; DB_FILE (если задан)
+  // отменяет копию целиком.
+  DB_COPY_DIR: arg(12, process.env.DB_COPY_DIR ?? '').trim(),
   DB_SYNC_BACK: !['0', 'false', 'no', 'off'].includes(
     arg(13, process.env.DB_SYNC_BACK || '1').trim().toLowerCase()
   ),

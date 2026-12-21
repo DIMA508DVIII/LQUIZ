@@ -136,25 +136,25 @@ try {
   mkdirSync(MEDIA, { recursive: true });
 
   // --- slug пакета из имени файла
-  ok(docxImport.packageIdFromDocxFilename('SBR-4.docx') === 'SBR_4', 'SBR-4.docx → SBR_4');
+  ok(docxImport.packageIdFromDocxFilename('Bingo-TG.docx') === 'BINGO_TG', 'Bingo-TG.docx → BINGO_TG');
   ok(
-    docxImport.packageIdFromDocxFilename('Беларускае люстэрка 1.docx') === 'BELARUSKAE_LYUSTERKA_1',
-    'кириллица транслитерируется в BELARUSKAE_LYUSTERKA_1'
+    docxImport.packageIdFromDocxFilename('Мой пакет 1.docx') === 'MOY_PAKET_1',
+    'кириллица транслитерируется в MOY_PAKET_1'
   );
 
   // --- импорт с картинкой
-  const res1 = docxImport.importDocxBuffer(DOCX_WITH_IMAGE, 'Беларускае люстэрка 1.docx', {
+  const res1 = docxImport.importDocxBuffer(DOCX_WITH_IMAGE, 'Мой пакет 1.docx', {
     mediaDir: MEDIA,
   });
   ok(res1.ok === true, 'импорт DOCX прошёл');
-  ok(res1.packageId === 'BELARUSKAE_LYUSTERKA_1', 'packageId из имени файла');
+  ok(res1.packageId === 'MOY_PAKET_1', 'packageId из имени файла');
   ok(res1.questions === 2 && res1.media === 1, '2 вопроса, 1 картинка');
   ok(res1.stats && res1.stats.inserted === 2 && res1.stats.errors.length === 0, 'импортировано 2 вопроса');
   const mediaFile = join(MEDIA, `inline_${PNG_DIGEST}.png`);
   ok(existsSync(mediaFile) && readFileSync(mediaFile).equals(PNG), 'картинка записана в mediaDir');
   const dbRef = db.getInstance();
   const rows = dbRef
-    .prepare("SELECT question_text, answer, media_path, needs_media FROM question_bank WHERE package_id = 'BELARUSKAE_LYUSTERKA_1' ORDER BY question_text")
+    .prepare("SELECT question_text, answer, media_path, needs_media FROM question_bank WHERE package_id = 'MOY_PAKET_1' ORDER BY question_text")
     .all();
   ok(rows.length === 2, 'в банке 2 строки пакета');
   ok(
@@ -166,7 +166,7 @@ try {
     'у вопросов есть ответы'
   );
   const opts = bank.bankPackageOptions();
-  const pkgOpt = opts.find((p) => p.packageId === 'BELARUSKAE_LYUSTERKA_1');
+  const pkgOpt = opts.find((p) => p.packageId === 'MOY_PAKET_1');
   ok(Boolean(pkgOpt) && pkgOpt.total === 2, 'пакет виден в bankPackageOptions');
 
   // --- повторный импорт с явным packageId заменяет только этот пакет
@@ -185,7 +185,7 @@ try {
     'старые вопросы TEST_PKG заменены'
   );
   const stillThere = dbRef
-    .prepare("SELECT COUNT(*) AS n FROM question_bank WHERE package_id = 'BELARUSKAE_LYUSTERKA_1'")
+    .prepare("SELECT COUNT(*) AS n FROM question_bank WHERE package_id = 'MOY_PAKET_1'")
     .get().n;
   ok(stillThere === 2, 'другой пакет не задет');
 

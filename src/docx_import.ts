@@ -11,16 +11,14 @@
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { parseDocx } from './docx_parse.js';
 import { importQuestionsFromFiles, type FileImportStats } from './question_bank.js';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
+import { QSTNS_ROOT } from './paths.js';
 
 /** Каталог, который раздаёт /media (ровно как в db.ts/server.ts). */
 function mediaDir(): string {
-  return join(resolve(__dirname, '..', '..'), 'qstns', 'qsns_pics');
+  return join(QSTNS_ROOT, 'qsns_pics');
 }
 
 export interface DocxImportOptions {
@@ -49,7 +47,7 @@ const TRANSLIT: Record<string, string> = {
   і: 'i', ї: 'yi', є: 'ye', ґ: 'g', ў: 'u',
 };
 
-/** «Беларускае люстэрка 1.docx» → BELARUSKAE_LYUSTERKA_1; только [A-Z0-9_]. */
+/** «Мой пакет 1.docx» → MOY_PAKET_1; только [A-Z0-9_]. */
 export function slugifyPackageName(raw: string): string {
   const base = String(raw ?? '')
     .replace(/\.(?:docx|doc)$/i, '')

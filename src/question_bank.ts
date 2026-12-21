@@ -9,8 +9,7 @@
 //  вопрос из другого пакета не создаёт дубликат.
 
 import { existsSync, readdirSync, readFileSync } from 'fs';
-import { dirname, join } from 'path';
-import { fileURLToPath } from 'url';
+import { join } from 'path';
 import { normalizeText, questionKey } from './question_key.js';
 import { extractInlineMedia } from './media_url.js';
 import {
@@ -20,12 +19,10 @@ import {
   zachetFromAnswer,
 } from './answer_clean.js';
 import { getInstance } from './db.js';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
+import { QSTNS_ROOT } from './paths.js';
 
 // Картинки к вопросам: media_path хранится относительно qstns/
-// ('qsns_pics/<файл>' из OCR-корпуса, 'images/<файл>' из старых пакетов).
-const QSTNS_ROOT = join(__dirname, '..', '..', 'qstns');
+// ('qsns_pics/<файл>' и 'images/<файл>').
 
 // Битая ссылка на картинку = вопрос, который нельзя задать: игрок увидит пустое
 // место вместо раздатки. Такие в колоду не берём (считаем отдельно).
@@ -37,12 +34,7 @@ export function mediaFileExists(mediaPath: string): boolean {
 
 // Пакет по имени файла: известные пакеты — явно, остальные — из имени.
 const PACKAGE_BY_FILE: Record<string, string> = {
-  'questions.json': 'KRUG_SET',
-  'questions__.json': 'KRUG_SET_V2',
-  'questions_MC.json': 'MC_SET',
-  'questions_sbr_4.json': 'SBR_4',
-  'questions_turnir_balkan_2.json': 'BALKAN_2',
-  'questions_Беларускае люстэрка.json': 'BELARUS_MIRROR',
+  'questions_BINGO_TG.json': 'BINGO_TG',
 };
 
 export function packageIdForFile(fileName: string): string {

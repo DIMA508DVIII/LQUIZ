@@ -5,11 +5,9 @@
 //
 //  Часть 1 — синтетические DOCX (собираются в памяти, без внешних файлов):
 //  варианты заголовков, метки внутри абзаца, источники, дубли id, картинки.
-//  Часть 2 — если есть /mnt/g/4GK: прогон по 21 реальному пакету < 100 КБ
-//  и сверка счётчиков вопросов/картинок/предупреждений с эталоном.
 
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, statSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
@@ -254,59 +252,6 @@ console.log('\n== синтетический DOCX: не пакет вопрос�
   assert.equal(res.warnings.length, 1);
   assert.match(res.warnings[0], /Не найдено ни одного блока/);
   ok('0 блоков → предупреждение о разметке');
-}
-
-// ===================================================================
-//  5. Реальные пакеты /mnt/g/4GK (если есть)
-// ===================================================================
-const realDir = '/mnt/g/4GK';
-if (existsSync(realDir)) {
-  console.log('\n== реальные DOCX из /mnt/g/4GK (< 100 КБ) ==');
-  const EXPECTED = {
-    '4LVE_Prolog.docx': { q: 36, media: 1, warns: 0 },
-    'BZ-22_paket.docx': { q: 36, media: 0, warns: 0 },
-    'Chempionat_Rostovskoy_oblasti_2022_Vasilenko.docx': { q: 5, media: 2, warns: 0 },
-    'KB-4_paket.docx': { q: 36, media: 0, warns: 0 },
-    'MemelSpiegel1Docx.docx': { q: 36, media: 0, warns: 0 },
-    'SBR-4.docx': { q: 36, media: 0, warns: 0 },
-    'TRIZ-4.docx': { q: 36, media: 0, warns: 0 },
-    'omm2022_ugly_pack.docx': { q: 36, media: 1, warns: 0 },
-    'tz22.docx': { q: 36, media: 1, warns: 0 },
-    'Апдрdocx.docx': { q: 36, media: 0, warns: 0 },
-    'Беларускае люстэрка 1.docx': { q: 36, media: 1, warns: 0 },
-    'Беларускае люстэрка 2.docx': { q: 36, media: 0, warns: 0 },
-    'Дровушки чёрные (18+).docx': { q: 36, media: 1, warns: 0 },
-    'Запоминаю.docx': { q: 0, media: 0, warns: 1 },
-    'Кубок Жозефины Павловны - 2022.docx': { q: 36, media: 0, warns: 0 },
-    'Мемориал Кислякова-2022 v2 (2).docx': { q: 54, media: 2, warns: 6 },
-    'Мемориал Кислякова-2022 v2.docx': { q: 54, media: 2, warns: 6 },
-    'Нож (версия для ведущего).docx': { q: 36, media: 0, warns: 0 },
-    'Нож (версия для вывода на экран).docx': { q: 36, media: 0, warns: 0 },
-    'Ойна-2022 пакет.docx': { q: 36, media: 1, warns: 0 },
-    'ПЯТНА РОРШАХА АСИНХРОН.docx': { q: 36, media: 0, warns: 0 },
-  };
-  const files = readdirSync(realDir).filter(
-    (f) => f.toLowerCase().endsWith('.docx') && statSync(join(realDir, f)).size < 100 * 1024
-  );
-  assert.equal(files.length, 21, `ожидалось 21 файл < 100 КБ, найдено ${files.length}`);
-  let totalQ = 0;
-  for (const file of files) {
-    const exp = EXPECTED[file];
-    assert.ok(exp, `нет эталона для ${file}`);
-    const res = parseDocx(readFileSync(join(realDir, file)));
-    const noAnswer = res.questions.filter((x) => !x.answer).length;
-    const ids = res.questions.map((x) => x.id);
-    assert.equal(res.questions.length, exp.q, `${file}: вопросов`);
-    assert.equal(new Set(ids).size, ids.length, `${file}: дубли id`);
-    assert.equal(noAnswer, 0, `${file}: пустые ответы`);
-    assert.equal(res.media.length, exp.media, `${file}: картинок`);
-    assert.equal(res.warnings.length, exp.warns, `${file}: предупреждений (${res.warnings.join('; ')})`);
-    totalQ += res.questions.length;
-  }
-  assert.equal(totalQ, 725, 'суммарно 725 вопросов');
-  ok(`21 файл: 20 пакетов полностью (36/54 вопросов, 0 пустых ответов), Запоминаю — 0 + предупреждение`);
-} else {
-  console.log('  ℹ️  /mnt/g/4GK нет — секция реальных пакетов пропущена');
 }
 
 console.log(`\n✅ docx_parse: ${passed} проверок пройдено`);

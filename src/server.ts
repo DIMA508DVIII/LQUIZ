@@ -18,12 +18,10 @@ import { loadBankDeck, markBankPlayed, packageIdForFile, importQuestionsFromFile
 import { extractInlineMedia } from './media_url.js';
 import { recordHttpRequest } from './metrics.js';
 import type { GameConfig, RawQuestion } from './types.js';
+import { REPO_ROOT } from './paths.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-
-// improved/src -> improved/src/../.. = корень репозитория LQUIZ
-const REPO_ROOT = resolve(__dirname, '..', '..');
 
 const fastify: FastifyInstance = Fastify({ logger: true });
 
@@ -75,7 +73,7 @@ export interface SeededDeck {
 function seedQuestionsFromJSON(gameId: string, filePath: string, limit: number): SeededDeck {
   const targetPath = resolveQuestionsFile(filePath);
   // Пакет — по имени файла (та же логика, что при импорте в банк): раньше здесь
-  // стоял хардкод KRUG_SET, и любой другой JSON архивировался как KRUG_SET.
+  // стоял хардкод имени пакета, и любой JSON архивировался под чужим id.
   const packageId = packageIdForFile(basename(targetPath));
   const raw = JSON.parse(readFileSync(targetPath, 'utf-8')) as RawQuestion[] | { questions: RawQuestion[] };
   const list = Array.isArray(raw) ? raw : raw.questions;
@@ -338,8 +336,8 @@ export async function bootstrap(config: GameConfig): Promise<void> {
   // 3. Режим вопросов: явный JSON или банк. Сами вопросы в БД здесь не пишем —
   // это делает prepareDeck на старте игры (одна точка правды для всех комнат).
   // В JSON-режиме комната по умолчанию называется по пакету (имя файла):
-  // запуск «из коробки» даёт комнату SBR_4, а не безымянную GM1. Явно заданный
-  // GAME_ID (аргумент или env) не переопределяется.
+  // запуск «из коробки» даёт комнату с именем пакета, а не безымянную GM1.
+  // Явно заданный GAME_ID (аргумент или env) не переопределяется.
   let deckMode: string;
   if (config.QUESTIONS_FILE) {
     const resolved = resolveQuestionsFile(config.QUESTIONS_FILE);

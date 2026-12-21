@@ -2,7 +2,7 @@
 //  docx_parse.ts — разбор DOCX-пакета ЧГК в вопросы LQUIZ (TS-порт)
 // ===================================================================
 //
-//  Порт improved/scripts/convert_doc2json.py на TypeScript без внешних
+//  Порт scripts/convert_doc2json.py на TypeScript без внешних
 //  зависимостей: ZIP читается через node:zlib (inflateRawSync), XML
 //  разбирается лёгким токенайзером. Нужен для импорта DOCX с телефона
 //  (host-APK: встроенный Node.js), где Python-скрипта нет.

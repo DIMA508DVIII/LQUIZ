@@ -278,7 +278,7 @@ public class MainActivity extends Activity {
         body.addView(docxBtn, dblp);
 
         docxStatusText = hint("Выберите .docx-пакет вопросов: сервер разберёт его, сохранит картинки "
-                + "и добавит пакет в банк (id — из имени файла, например SBR-4.docx → SBR_4).");
+                + "и добавит пакет в банк (id — из имени файла, например MyPack.docx → MYPACK).");
         body.addView(docxStatusText);
 
         // QR-код для подключения игроков (QR для подключения игроков)

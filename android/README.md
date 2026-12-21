@@ -1,4 +1,4 @@
-# LQUIZ — Android-приложения (ветка `mobile`)
+# LQUIZ — Android-приложения
 
 В `android/` два приложения:
 
@@ -55,8 +55,8 @@ gradle assembleDebug          # или ./gradlew assembleDebug
 ## Установка на телефон
 
 ```bash
-# из WSL через adb.exe с Windows (пример пути):
-ADB="/mnt/c/Users/emedm.DESKTOP-3UKIGUT/Desktop/platform-tools/adb.exe"
+# из WSL через adb.exe с Windows (укажите свой путь к platform-tools):
+ADB="/mnt/c/platform-tools/adb.exe"
 "$ADB" install -r android/app/build/outputs/apk/debug/app-debug.apk
 # либо скопировать APK на телефон и открыть (разрешить установку из неизвестных источников)
 ```
@@ -97,8 +97,8 @@ APK-хост запускает движок LQUIZ (`improved/`; в публич
   Node лежит как `liblquiznode.so` и запускается процессом из `nativeLibraryDir`.
 - В assets APK лежат: `server.mjs`, `client.html`, рабочая БД банка
   `hermes_chgk.db` (копируется один раз при первом запуске; результаты игр не
-  затираются) и медиа играбельных вопросов (`qstns/images`, `qstns/qsns_pics`;
-  в рабочем банке 12 файлов, в публичной копии BINGO TG медиа нет). Если
+  возвращаются) и медиа играбельных вопросов (`qstns/images`, `qstns/qsns_pics`;
+  в публичной копии BINGO TG медиа нет). Если
   рабочей БД нет (публичная копия), `build_runtime.sh` собирает её из
   `questions/` (`questions_BINGO_TG.json`) через `import_bank.ts`.
 - Сервис `ServerService` — foreground (тип `dataSync`) с wake-lock и Wi-Fi lock,
@@ -136,7 +136,7 @@ APK-хост запускает движок LQUIZ (`improved/`; в публич
   байты `.docx` уходят `POST /admin/import-docx?admin_token=…&filename=…` на
   локальный сервер → `src/docx_parse.ts` разбирает пакет, картинки кладутся в
   `filesDir/qstns/qsns_pics` (раздаются `/media`), вопросы импортируются в банк
-  (id пакета из имени файла, например `SBR-4.docx` → `SBR_4`; повторная загрузка
+  (id пакета из имени файла, например `MyPack.docx` → `MYPACK`; повторная загрузка
   с тем же id заменяет пакет). Результат показывается в подписи под кнопкой и
   Toast'ом; пакет сразу появляется в списке «Пакет» в админке. Та же карточка
   импорта есть и в веб-админке (`/dashboard` → «📄 Импорт пакета из DOCX»).
@@ -179,8 +179,8 @@ cd android && ./gradlew :host:assembleRelease   # → host/build/outputs/apk/rel
    приложения.
 7. Свой DOCX-пакет: при работающем сервере нажми «📄 Импорт DOCX-пакета с
    телефона», выбери `.docx` в файловом менеджере. Сервер разберёт вопросы и
-   картинки, добавит пакет в банк (id из имени файла, например `SBR-4.docx` →
-   `SBR_4`) — он появится в списке «Пакет» в админке; выбери его и нажми
+   картинки, добавит пакет в банк (id из имени файла, например `MyPack.docx` →
+   `MYPACK`) — он появится в списке «Пакет» в админке; выбери его и нажми
    «Начать игру». Повторная загрузка файла с тем же именем заменяет вопросы
    этого пакета.
 
